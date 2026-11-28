@@ -1910,6 +1910,18 @@ Win64 重定位夹具以真实 PE 中的 VA、RVA 与独立保留的语义加数
   - `build-manifest.json`：`f7df902bd0c51d27a4c6c8fc924c0d214bd38e0effadebbf6fcebc49480ef4bc`。
 - 该归档验收候选实现，不确认草案规格、不晋升 `yakc-full`，也不更新 T2 正式回执。
 
+## 标准流计数示例与首批 full 候选诊断复验（2026-11-28）
+
+- 源码身份：`37110a4b31c293e4b80c16f9a574eb814c747237`，包含标准流示例提交 `097fbb5995c5d3c7b316d5d9c4859e768a03f9e4`。受保护审核引用 `ci/verify/stage1-review` 指向该源码。[Run `46115209243`](https://github.com/uni-yak/yak/actions/runs/46115209243) 由 `main` 派发 [验收入口](../../.github/workflows/release.yml) 的 `mode=verify`；仓库检查检出该提交，Win64 和 Linux 原生固定点、两端原生验收及对拍归档均通过，草稿发布作业跳过。
+- 原生环境：Windows x64（`windows-2025`、MSYS2 UCRT64，Bash 5.3.20、GNU coreutils 9.0、GCC 16.2.0、binutils 2.47.20260726、Python 3.12.10）；Linux x86-64（`ubuntu-26.04`，Bash 5.3.9、uutils coreutils 0.10.0、GCC 15.2.0、binutils 2.46、Python 3.14.4）。[平台验收入口](ci_platform.sh) 为每端选用对应的同代 `C2` 编译器和扫描器，不使用 PE 运行器。
+- [标准流专项](test_stdio.sh) 两端退出 0，各通过 12 个真实流行为及 `E8001` 签名负例（无可执行产物）。[计数示例](../../examples/lines.yak) 只消费当次返回的字节，在 EOF 后才输出 LF 计数，区分不可读和不可写标准流；旧标准流 ABI 和兼容示例保持不变。
+- [full 候选专项](../full/run.sh) 两端退出 0，各通过 33 组。覆盖最内层同名标签与未知显式标签、原上界类型及位置的闭区间溢出、括号对所有权动作的约束、借用及投影析构诊断、批量逆序析构，以及 tuple 仍被拒绝。拒绝路径核对无编译产物，指定负例另核对错误码与原始字节跨度；[动态上界用例](../full/ok/range_runtime.yak) 用同一产物验证 `02` 正常完成和 `ff` 在 `u8` 加一时触发原生陷阱（Windows `0x80000003`、Linux `SIGTRAP`）。
+- [Windows 原始回执](https://github.com/uni-yak/yak/actions/runs/46115209243/artifacts/15252079854) 和 [Linux 原始回执](https://github.com/uni-yak/yak/actions/runs/46115209243/artifacts/15252806045) 的 `ci-platform-evidence/logs/{stdio,full-stage1}.{cmd,log,rc}` 已核对。双平台普通语料另做逐例对拍 **134／134**，不计入新增专项。共享候选 SHA-256 为 `8da9e79679bf5b90a184c4890f4ad7246fb26f2eeeec9f54a1b22510cd12d2f5`；下载 [最终验收归档](https://github.com/uni-yak/yak/actions/runs/46115209243/artifacts/15251724360) 后，按 `SHA256SUMS` 校验清单与两端交付包，退出 0：
+  - `build-manifest.json`：`7285af1ec8b466a6a0a46ab3c95db26e79ba96322af56e07b39cdb32b72969f0`。
+  - `yak-linux-x86-64.tar.gz`：`3d103e027023a84aa00fb7c6c1026fe0c1c9d69e463fe5d5191b90102cdbd516`。
+  - `yak-windows-x64.zip`：`69bfd85053231aeae364c4919d5be0570dfb04b54229d6dbfe54314c821560b1`。
+- 本地先以 WSL GCC 14.2.0 原生构建 min，运行 Linux 两项专项，均退出 0；再以生成的 ELF full 候选交叉链接动态用例，由 Windows Python 3.14.8 原生运行，核对正常和断点退出。此本地复验不替代上面的 Windows 原生自举。以上记录只验收候选实现，不确认草案、不晋升 `yakc-full`、不更新 T2 正式回执。
+
 ## 归档模板
 
 提交或在评审中粘贴证据时，用下列字段，缺项即视为证据不完整：
