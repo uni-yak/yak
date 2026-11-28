@@ -928,7 +928,7 @@ function check_import_array_comparisons(): void!AllocError {
 function sort_candidate(name: u8, digest_prefix: u8): iface::LoadedInterface!AllocError {
     var digest: u8[] = [digest_prefix];
     while @len(digest) < 32 { @push(digest, 0u8)?; }
-    return iface::LoadedInterface { module_name: [name], name_bytes: [], dependencies: [], sig_bytes: [], exports: [], digest: digest, summaries: [], enum_descriptors: [], enum_members: [], enum_name_index: [], struct_descriptors: [], struct_fields: [], struct_field_name_index: [], privates: [] };
+    return iface::LoadedInterface { module_name: [name], name_bytes: [], dependencies: [], sig_bytes: [], exports: [], digest: digest, summaries: [], enum_descriptors: [], enum_members: [], enum_name_index: [], struct_descriptors: [], struct_fields: [], struct_field_name_index: [], privates: [], tuple_sigs: false };
 }
 function check_dependency_order(): void!AllocError {
     var loaded: iface::LoadedInterface[] = [];
@@ -2101,7 +2101,8 @@ function main(): void {
         while v < @len(view_sigs[k]) as u32 { @push(deps.ifaces[0].sigs, view_sigs[k][v])?; v = v + 1; }
         var vd: diag::DiagBuffer = diag::diagbuf_new();
         let vr: resolve_refs::Resolution = resolve_unit::resolve_unit(&user.parsed.file:Read, &user.parsed.pool:Read, &user.lexed.names:Read, &deps:Read, "", &vd:ReadWrite)?;
-        if k < 7 { assert(diag::diagbuf_count(&vd:Read) == 1 && vd.diags[0].code.raw == 7012 && @len(vr.refs.imports) == 3); }
+        // 最后一条是函数引用的 Write 切片；切片只允许 Read 和 ReadWrite。
+        if k < 7 || k == 9 { assert(diag::diagbuf_count(&vd:Read) == 1 && vd.diags[0].code.raw == 7012 && @len(vr.refs.imports) == 3); }
         else { assert(diag::diagbuf_count(&vd:Read) == 0 && @len(vr.refs.imports) == 4); }
         k = k + 1;
     }

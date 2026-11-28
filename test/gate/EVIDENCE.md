@@ -1938,6 +1938,12 @@ bash test/full/run.sh --target win-x64 --native-compiler tmp/tuple-win-final/out
 - [原生清理观测](../full/obs/README.md)两端得到同样的五条正常轨迹及一条克隆中途失败轨迹；检查退出、覆盖、显式析构、带标签跳转、已构造前缀逆序回滚及源值仍存活。此专项不证明所有循环的外层位置流或整个 full 规格。
 - 诊断生成校验、Shell 严格规约、42 项工程契约均退出 0。本节仅收录候选的本地专项，不替代受保护源树的固定点与双平台 CI 归档，不确认草案、晋升 `yakc-full` 或改写 T2 回执。
 
+## 首批 full 冷启动接口桥修补（2026-11-29，本地冻结 Seed 专项）
+
+- 受保护审核分支的 [验收运行 46162363069](https://github.com/uni-yak/yak/actions/runs/46162363069) 固定源码 `bb3e344d29937ce59d17b5684a361b5e27494b2f`。Win64 冷启动的两份基座矩阵各通过 39／39 实配和 51／51 拒绝，额外的 `t1_iface_bridge` 断言失败；Linux 及双目标固定点未运行。[失败归档](https://github.com/uni-yak/yak/actions/runs/46162363069/artifacts/15269813212)不能作为通过回执。
+- [接口桥夹具](../../seed/test/t236_min_iface_bridge.yak)的手写基座接口标记 `tuple_sigs: false`；函数引用中非法 `Write` 切片须精确拒绝为 `E7012`，仍检查合法引用、切片和连续根槽。只修测试夹具，不改冻结 Seed、编译器或门禁。
+- 在 MSYS2 UCRT64 Bash 5.3.20、GNU coreutils 8.32 下从该提交展开私有快照，仅替换此夹具，按[冷启动矩阵](t1_base_matrix.sh)同一路径执行 `bash tmp/slice-seed-bridge.sh`（设置 `LC_ALL=C TZ=UTC`；由 `read_markers`、`yak_seed_path` 和 `yak_seed_command` 选择参数和命令）。冻结 Seed SHA-256 `9abd162e2713748ffb62d471e39c5703abb733b607bb6431dccef1e7b9fe30ec`，夹具 SHA-256 `1cfd79cd6913355b4d7f6712473b348dfcc37033265a49a4b5240e8cac6c3ad9`。回执 `tmp/seed-bridge.3kLq9HKL/bridge.{rc,stdout,stderr}`：退出 0，无标准输出和错误；不是完整冷启动矩阵或远端归档。
+
 ## 归档模板
 
 提交或在评审中粘贴证据时，用下列字段，缺项即视为证据不完整：
