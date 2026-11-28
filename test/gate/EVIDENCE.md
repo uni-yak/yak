@@ -1922,6 +1922,22 @@ Win64 重定位夹具以真实 PE 中的 VA、RVA 与独立保留的语义加数
   - `yak-windows-x64.zip`：`69bfd85053231aeae364c4919d5be0570dfb04b54229d6dbfe54314c821560b1`。
 - 本地先以 WSL GCC 14.2.0 原生构建 min，运行 Linux 两项专项，均退出 0；再以生成的 ELF full 候选交叉链接动态用例，由 Windows Python 3.14.8 原生运行，核对正常和断点退出。此本地复验不替代上面的 Windows 原生自举。以上记录只验收候选实现，不确认草案、不晋升 `yakc-full`、不更新 T2 正式回执。
 
+## 首批 full 结构元组与组合回归（2026-11-28，本地双平台专项）
+
+- 源码：`11c8a03f1810f065778aa8a796e68e02f7ec0ce9`，复核时工作树干净。按[证据入口](evidence.sh)计算编译源摘要：`535e5c0f0d8485faceef02f9e8b9b4754b5ee1ea4df3a2b11b707cc8052f8555`。两端使用定向[候选入口](../full/run.sh)，固定 `LC_ALL=C`、`TZ=UTC`，不使用 PE 运行器。
+- Linux x86-64（WSL 原生 Bash 5.2.21、GNU coreutils 9.4、GCC 14.2.0、binutils 2.42、Python 3.12.3）：[min 构建入口](../../compiler/min/selfhost.sh)成对产出原生 `main.elf`／`imports.elf`，SHA-256 分别为 `f72a786b7ee44dfc34eb29644e89f69f955d8fda844a2b2ff4f55944f372c357`、`35110446bbcd74b72ab5daf056418ea26467d47b546dd489d1a919325de3be21`。[记录入口](ci_record.sh)保留 `linux-full.{cmd,log,rc}`，日志 SHA-256 `ab5cdd16e310e7b1b9cb6822402de8f2646c950aeab934a77474e3e8b7b6fa19`。候选 `yakc_full.elf`／`full_imports.elf` 的 SHA-256 为 `5ac9de7b3275d84e7f3507141149aaf8b728fbebae64c5930ff2b7be481a12ba`、`4265f03da7e45dcd7d5cf03569c9ec12483c930b6362d2823be66138ce2a1ea4`。
+- Windows x64（MSYS2 UCRT64 原生 Bash 5.3.20、GNU coreutils 8.32、GCC 16.2.0、binutils 2.47.20260726、Python 3.14.8）：以先前的隔离候选 PE 点火构建 min 对照，保留 `main.exe`／`imports.exe` 的 SHA-256 `b11a6be44a6ff12e4654ce4a4fe477e615e4a1780787c7b7436ce6550ea25e9e`、`7f82868e084463d2daf0813e92682edfff3b343ca1f8b27c4c7a877932f21b53`。最终候选由本节源码另建，`yakc_full.exe`／`full_imports.exe` 的 SHA-256 为 `0d0858ec5ecefa80158fe19b74c888ecc9700ec3637635bc5c2ce4bbbb9ab144`、`b3b95e7d33fa4ccbbdc611dd212733520e4f90d8a1e85f29595fceede11955fc`，运行时对象为 `5e7748cf6c71fdbc0fcc3be2c248426db5d460b15397132bd4f8844ddf1cd351`。此 PE 对照不是最终源码的三遍自举固定点。
+
+```sh
+bash test/full/run.sh --target linux-x64 --native-compiler tmp/tuple-final-elf/out/main.elf --native-scanner tmp/tuple-final-elf/out/imports.elf
+bash test/full/run.sh --target win-x64 --native-compiler tmp/tuple-win-final/out/main.exe --native-scanner tmp/tuple-win-final/out/imports.exe
+```
+
+- 两端退出均为 0，各通过 56 组及最终完成断言。四项既有语法糖与[所有权组合用例](../full/ok/tuple_stage1.yak)实际编译、链接并执行；核对 min 的编译／扫描拒绝、基座扫描与 `obj`／`iface`／`YSM` 字节对照、`u8` 闭区间上端原宽度陷阱和批量析构逆序对照。
+- [元组专项](../full/stage.py)覆盖有序结构身份、24 字节含 padding 布局、依赖重排和跨单元 ABI；负例核对精确诊断、原始跨度及无对象或接口。重签接口只改变能力：合法 Read 仍可加载，Write 切片按 `E7012` 拒绝。仅实际写入元组 TypeSig 才启用候选 YKMI format 7，未用的私有声明不改变基座审计格式。
+- [原生清理观测](../full/obs/README.md)两端得到同样的五条正常轨迹及一条克隆中途失败轨迹；检查退出、覆盖、显式析构、带标签跳转、已构造前缀逆序回滚及源值仍存活。此专项不证明所有循环的外层位置流或整个 full 规格。
+- 诊断生成校验、Shell 严格规约、42 项工程契约均退出 0。本节仅收录候选的本地专项，不替代受保护源树的固定点与双平台 CI 归档，不确认草案、晋升 `yakc-full` 或改写 T2 回执。
+
 ## 归档模板
 
 提交或在评审中粘贴证据时，用下列字段，缺项即视为证据不完整：
