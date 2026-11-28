@@ -1,0 +1,10 @@
+// spec: spec/lang/type/tuple.md
+import tuple_left;
+
+export function through(value: (tuple_left::Token, u8)): (tuple_left::Token, u8) {
+    return value;
+}
+
+export function origin(): (tuple_left::Token, u8) {
+    return tuple_left::token();
+}

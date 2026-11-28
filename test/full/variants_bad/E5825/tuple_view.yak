@@ -1,0 +1,10 @@
+// expected_code: E5825
+// spec: spec/lang/type/tuple.md
+// 视图不是元组可存储的拥有类型。
+function bad(candidate: (&u64, u8)): void {
+    return;
+}
+
+function main(): void {
+    return;
+}

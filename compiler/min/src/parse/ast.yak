@@ -33,7 +33,7 @@ export struct CallArg { kind: u8, value: u32, span: types::Span }
 // 链式动作与其外层括号仅供候选脱糖，进入基座检查前清除。
 export struct CallExpr { callee: u32, args: CallArg[], span: types::Span, in_const: bool, chain_action: u8, grouped: bool }
 // property 只记录拼写：1 为 len，2 为 cap。对象类型决定是否为内建属性。
-export struct MemberExpr { object: u32, name: u32, property: u8, recovery_name: bool, optional: bool, nullable_dispatch: bool, tag_name: bool, payload_name: bool, span: types::Span }
+export struct MemberExpr { object: u32, name: u32, property: u8, recovery_name: bool, optional: bool, nullable_dispatch: bool, tag_name: bool, payload_name: bool, tuple_index: u32, has_tuple_index: bool, span: types::Span }
 export struct IndexExpr { object: u32, index: u32, span: types::Span }
 // 闭区间的 high 已是加一后的半开上界，inclusive_upper 保存原表达式供溢出诊断。
 export struct SliceExpr { object: u32, low: u32, high: u32, span: types::Span, inclusive_upper: u32 }
@@ -41,8 +41,10 @@ export struct CastExpr { operand: u32, target_type: u32, span: types::Span }
 export struct StructFieldInit { name: u32, value: u32, span: types::Span }
 export struct StructCtorExpr { path: u32[], fields: StructFieldInit[], span: types::Span }
 export struct ArrayExpr { elements: u32[], span: types::Span }
+export struct TupleExpr { elements: u32[], span: types::Span }
 export struct PathExpr { segments: u32[], span: types::Span }
 export struct TypePath { segments: u32[], span: types::Span }
+export struct TupleType { elements: u32[], span: types::Span }
 export struct FixedArrayType { element: u32, length: u64, span: types::Span }
 export struct RefType { referent: u32, capability: u32, span: types::Span }
 export struct FnType { params: u32[], ret_type: u32, span: types::Span }
@@ -53,8 +55,8 @@ export struct Type { kind: u8, span: types::Span, data: u32 }
 export struct AstPool {
     items: AstItem[], functions: FnDecl[], enums: EnumDecl[], structs: StructDecl[],
     consts: ConstDecl[], foreigns: ForeignDecl[], imports: ImportDecl[],
-    blocks: Block[], ifs: IfStmt[], whiles: WhileStmt[], loops: LoopStmt[], matches: MatchStmt[], patterns: MatchPattern[], assigns: AssignStmt[], stmts: Stmt[], exprs: Expr[], unaries: UnaryExpr[], binaries: BinaryExpr[], calls: CallExpr[], members: MemberExpr[], indices: IndexExpr[], slices: SliceExpr[], casts: CastExpr[], ctors: StructCtorExpr[], arrays: ArrayExpr[], paths: PathExpr[], type_paths: TypePath[], fixed_arrays: FixedArrayType[], refs: RefType[], fn_refs: FnType[], error_sets: ErrorSet[], fallibles: FallibleType[], types: Type[], locals: LocalDecl[],
-    statics: lex::StaticEntry[], static_bytes: u8[], plain_unions: PlainUnion[], option_syntax: bool, union_syntax: bool, text_syntax: bool,
+    blocks: Block[], ifs: IfStmt[], whiles: WhileStmt[], loops: LoopStmt[], matches: MatchStmt[], patterns: MatchPattern[], assigns: AssignStmt[], stmts: Stmt[], exprs: Expr[], unaries: UnaryExpr[], binaries: BinaryExpr[], calls: CallExpr[], members: MemberExpr[], indices: IndexExpr[], slices: SliceExpr[], casts: CastExpr[], ctors: StructCtorExpr[], arrays: ArrayExpr[], tuple_exprs: TupleExpr[], paths: PathExpr[], type_paths: TypePath[], fixed_arrays: FixedArrayType[], refs: RefType[], fn_refs: FnType[], error_sets: ErrorSet[], fallibles: FallibleType[], tuple_types: TupleType[], types: Type[], locals: LocalDecl[],
+    statics: lex::StaticEntry[], static_bytes: u8[], plain_unions: PlainUnion[], option_syntax: bool, union_syntax: bool, text_syntax: bool, tuple_syntax: bool,
 }
 
 // 干净解析按后序写入表达式池；异常边不交给后续递归语义遍历。
@@ -115,6 +117,16 @@ function descendants(pool: &AstPool:Read, depths: &[u32], kind: u8, data: u32): 
         var i: u32 = 0;
         while i < @len(ctor.fields) as u32 {
             depth = deeper(depth, depths, ctor.fields[i].value);
+            i = i + 1u32;
+        }
+        return depth;
+    }
+    if kind == 33u8 && data < @len(pool.tuple_exprs) as u32 {
+        let tuple: &TupleExpr:Read = &pool.tuple_exprs[data]:Read;
+        var depth: u32 = 0;
+        var i: u32 = 0;
+        while i < @len(tuple.elements) as u32 {
+            depth = deeper(depth, depths, tuple.elements[i]);
             i = i + 1u32;
         }
         return depth;

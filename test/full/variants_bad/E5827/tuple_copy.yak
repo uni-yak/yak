@@ -1,0 +1,9 @@
+// expected_code: E5827
+// spec: spec/lang/type/tuple.md
+// 一个不可复制的元素就会令整个元组不能复制。
+function main(): void {
+    let owning: (u8, u8[]) = (1u8, []);
+    let wrong: (u8, u8[]) = @copy(owning);
+    @drop(wrong);
+    return;
+}

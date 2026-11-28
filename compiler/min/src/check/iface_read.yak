@@ -8,7 +8,7 @@ import iface_read_members;
 import types;
 
 function empty_interface(): iface::LoadedInterface {
-    return iface::LoadedInterface { module_name: [], name_bytes: [], dependencies: [], sig_bytes: [], exports: [], digest: [], summaries: [], enum_descriptors: [], enum_members: [], enum_name_index: [], struct_descriptors: [], struct_fields: [], struct_field_name_index: [], privates: [] };
+    return iface::LoadedInterface { module_name: [], name_bytes: [], dependencies: [], sig_bytes: [], exports: [], digest: [], summaries: [], enum_descriptors: [], enum_members: [], enum_name_index: [], struct_descriptors: [], struct_fields: [], struct_field_name_index: [], privates: [], tuple_sigs: false };
 }
 function reject_interface(diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
     iface::emit_unsupported(diags)?;
@@ -29,10 +29,12 @@ function json_container_prefix(bytes: &[u8]): bool {
 }
 
 // 读取任何节内容之前验证目录及固定记录尺寸，避免错误诊断后继续越界。
-function valid_interface_directory(bytes: &[u8], size: u32, profile: u32): bool {
+function valid_interface_directory(bytes: &[u8], size: u32, profile: u32, tuple_enabled: bool): bool {
     if size < 296 { return false; }
-    // header flags 必须为 1（含私有名节）；flags=0 的旧接口无法区分未导出与不存在，失败关闭。
-    if bytes[0] != 89 || bytes[1] != 75 || bytes[2] != 73 || bytes[3] != 70 || iface_read_members::read_u16_at(bytes, 4) != 2 || iface_read_members::read_u16_at(bytes, 6) != 1 || iface_read_members::read_u32_at(bytes, 8) != profile || iface_read_members::read_u16_at(bytes, 12) != 15 || iface_read_members::read_u16_at(bytes, 14) != 0 || iface_read_members::read_u32_at(bytes, 16) != 56 || iface_read_members::read_u32_at(bytes, 20) != size { return false; }
+    // bit 0 是必需的私有名节；仅显式候选入口接受 bit 1。
+    let flags: u16 = iface_read_members::read_u16_at(bytes, 6);
+    if flags != 1 && !(tuple_enabled && flags == 3) { return false; }
+    if bytes[0] != 89 || bytes[1] != 75 || bytes[2] != 73 || bytes[3] != 70 || iface_read_members::read_u16_at(bytes, 4) != 2 || iface_read_members::read_u32_at(bytes, 8) != profile || iface_read_members::read_u16_at(bytes, 12) != 15 || iface_read_members::read_u16_at(bytes, 14) != 0 || iface_read_members::read_u32_at(bytes, 16) != 56 || iface_read_members::read_u32_at(bytes, 20) != size { return false; }
     var index: u32 = 0;
     while index < 15 {
         let entry: u32 = 56 + index * 16;
@@ -214,21 +216,23 @@ function validate_signatures_and_layouts(loaded: &iface::LoadedInterface:Read, d
         @push(sig_exports, resolve_refs::IfaceExport { name_hash: item.name_hash, name_off: item.name_off, name_len: item.name_len, kind: item.kind, flags: item.flags, export_id: item.export_id, sig_off: item.sig_off, sig_len: item.sig_len })?;
         i = i + 1;
     }
+    var tuple_seen: bool = false;
     i = 0;
     while i < @len(loaded.exports) as u32 {
         let item: iface::LoadedExport = loaded.exports[i];
         if item.kind == 1 {
-            if !resolve_refs::valid_interface_function_signature(&loaded.sig_bytes[item.sig_off..item.sig_off + item.sig_len]:Read, &sig_exports[0..@len(sig_exports)]:Read, &loaded.name_bytes[0..@len(loaded.name_bytes)]:Read, diags, dependency_count)? { return 1; }
+            if !resolve_refs::valid_interface_function_signature_for(&loaded.sig_bytes[item.sig_off..item.sig_off + item.sig_len]:Read, &sig_exports[0..@len(sig_exports)]:Read, &loaded.name_bytes[0..@len(loaded.name_bytes)]:Read, diags, dependency_count, loaded.tuple_sigs, &tuple_seen:ReadWrite)? { return 1; }
         }
         i = i + 1;
     }
     let binding: iface_layout_check::LayoutBinding = iface_layout_check::LayoutBinding { bound: false, targets: [] };
     let candidates: iface::LoadedInterface[] = [];
     let before_layout: u32 = diag::diagbuf_count(diags);
-    if !iface_layout_check::checked_layouts(loaded, &sig_exports[0..@len(sig_exports)]:Read, &binding:Read, &candidates[0..0]:Read, diags)? {
+    if !iface_layout_check::checked_layouts(loaded, &sig_exports[0..@len(sig_exports)]:Read, &binding:Read, &candidates[0..0]:Read, diags, &tuple_seen:ReadWrite)? {
         if diag::diagbuf_count(diags) != before_layout { return 1; }
         return 2;
     }
+    if tuple_seen != loaded.tuple_sigs { return 2; }
     return 0;
 }
 
@@ -237,10 +241,16 @@ export function load_interface(bytes: &[u8], diags: &diag::DiagBuffer:ReadWrite)
 }
 
 export function load_target_interface(bytes: &[u8], profile: u32, diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
+    return load_profile(bytes, profile, false, diags)?;
+}
+export function load_candidate_interface(bytes: &[u8], profile: u32, diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
+    return load_profile(bytes, profile, true, diags)?;
+}
+function load_profile(bytes: &[u8], profile: u32, tuple_enabled: bool, diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
     if profile != 65537 && profile != 65538 { return reject_interface(diags)?; }
     if @len(bytes) > 4294967295u64 { return reject_interface(diags)?; }
     let size: u32 = @len(bytes) as u32;
-    if !valid_interface_directory(bytes, size, profile) {
+    if !valid_interface_directory(bytes, size, profile, tuple_enabled) {
         if json_container_prefix(bytes) {
             iface::emit(diags, types::error_code(7015))?;
             return empty_interface();
@@ -282,7 +292,7 @@ export function load_target_interface(bytes: &[u8], profile: u32, diags: &diag::
     if !read_privates(bytes, &name_bytes[0..name_length]:Read, private_offset, private_count, &privates:ReadWrite)? { return reject_interface(diags)?; }
     if !check_exports_and_bodies(bytes, &name_bytes[0..name_length]:Read, &exports[0..@len(exports)]:Read, &privates[0..@len(privates)]:Read, sig_offset, export_offset) { return reject_interface(diags)?; }
     var digest: u8[] = copy_bytes_range(bytes, 24, 32)?;
-    var loaded: iface::LoadedInterface = iface::LoadedInterface { module_name: @move(module_name), name_bytes: @move(name_bytes), dependencies: @move(dependencies), sig_bytes: @move(sig_bytes), exports: @move(exports), digest: @move(digest), summaries: [], enum_descriptors: [], enum_members: [], enum_name_index: [], struct_descriptors: [], struct_fields: [], struct_field_name_index: [], privates: @move(privates) };
+    var loaded: iface::LoadedInterface = iface::LoadedInterface { module_name: @move(module_name), name_bytes: @move(name_bytes), dependencies: @move(dependencies), sig_bytes: @move(sig_bytes), exports: @move(exports), digest: @move(digest), summaries: [], enum_descriptors: [], enum_members: [], enum_name_index: [], struct_descriptors: [], struct_fields: [], struct_field_name_index: [], privates: @move(privates), tuple_sigs: iface_read_members::read_u16_at(bytes, 6) == 3 };
     if !iface_read_members::decode_members(bytes, &loaded:ReadWrite)? { return reject_interface(diags)?; }
     let status: u8 = validate_signatures_and_layouts(&loaded:Read, dependency_count, diags)?;
     if status == 1 { return empty_interface(); }

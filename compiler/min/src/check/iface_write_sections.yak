@@ -228,7 +228,7 @@ export struct TypeSections {
     struct_index_data: iface::ByteSink,
 }
 
-export function encode_type_sections(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, resolution: &resolve_refs::Resolution:Read, names: &lex::NameTable:Read, tc: &typecheck::TypeCheckResult:Read, layouts: &iface::LayoutData:Read, sorted: &[iface::ExportInput]:Read, map: &iface::ExportMap:Read, export_kinds: &[u32]:Read, loaded: &[iface::LoadedInterface]:Read, order: &[u32]:Read, name_data: &iface::ByteSink:ReadWrite, sig_data: &iface::ByteSink:ReadWrite, aux_offs: &u32[]:ReadWrite, diags: &diag::DiagBuffer:ReadWrite): TypeSections!AllocError {
+export function encode_type_sections(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, resolution: &resolve_refs::Resolution:Read, names: &lex::NameTable:Read, tc: &typecheck::TypeCheckResult:Read, layouts: &iface::LayoutData:Read, sorted: &[iface::ExportInput]:Read, map: &iface::ExportMap:Read, export_kinds: &[u32]:Read, loaded: &[iface::LoadedInterface]:Read, order: &[u32]:Read, name_data: &iface::ByteSink:ReadWrite, sig_data: &iface::ByteSink:ReadWrite, aux_offs: &u32[]:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, tuple_used: &bool:ReadWrite): TypeSections!AllocError {
     var summary_data: iface::ByteSink = iface::ByteSink { bytes: [] };
     var enum_desc_data: iface::ByteSink = iface::ByteSink { bytes: [] };
     var enum_member_data: iface::ByteSink = iface::ByteSink { bytes: [] };
@@ -273,7 +273,7 @@ export function encode_type_sections(file: &ast::AstFile:Read, pool: &ast::AstPo
                     var payload_len: u32 = 0;
                     if payload != 0 {
                         payload_off = @len(sig_data.bytes) as u32;
-                        iface::encode_type_for(&tc.types:Read, map, payload, sig_data, diags, export_kinds, loaded, order, @len(order) as u32, true, 1)?;
+                        iface::encode_type_for(&tc.types:Read, map, payload, sig_data, diags, export_kinds, loaded, order, @len(order) as u32, true, 1, tuple_used)?;
                         payload_len = @len(sig_data.bytes) as u32 - payload_off;
                     }
                     push_u32(&enum_member_data:ReadWrite, next + 1)?;
@@ -320,7 +320,7 @@ export function encode_type_sections(file: &ast::AstFile:Read, pool: &ast::AstPo
                         push_name(name_data, names, field_name)?;
                         let field_name_len: u32 = @len(name_data.bytes) as u32 - field_name_off;
                         let type_off: u32 = @len(sig_data.bytes) as u32;
-                        iface::encode_type_for(&tc.types:Read, map, tc.fields.items[f].type_id, sig_data, diags, export_kinds, loaded, order, @len(order) as u32, true, 1)?;
+                        iface::encode_type_for(&tc.types:Read, map, tc.fields.items[f].type_id, sig_data, diags, export_kinds, loaded, order, @len(order) as u32, true, 1, tuple_used)?;
                         let type_len: u32 = @len(sig_data.bytes) as u32 - type_off;
                         push_u32(&struct_field_data:ReadWrite, next + 1)?;
                         push_u32(&struct_field_data:ReadWrite, field_name_off)?;

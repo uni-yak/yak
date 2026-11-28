@@ -131,6 +131,14 @@ function resolve_dyn_flag(types: &typecheck::TypeTable:Read, fields: &typecheck:
             }
         }
     }
+    elseif e.kind == 15 {
+        var i: u32 = 0;
+        while i < e.members_count && !res {
+            let member: u32 = typecheck::tuple_element(types, id, i);
+            res = resolve_dyn_flag(types, fields, enums, imported, imported_enums, fields_ordered, states, member);
+            i = i + 1;
+        }
+    }
     elseif e.kind == 7 { res = resolve_dyn_flag(types, fields, enums, imported, imported_enums, fields_ordered, states, e.elem); }
     elseif (e.kind == 2 || e.kind == 3) && mir::enum_count_of(types, enums, imported_enums, id) != 0 {
         res = mir::storage_shape(types, fields, enums, imported, imported_enums, id, 0) == 2;
@@ -257,10 +265,24 @@ function value_shape(em: &coff_state::Emitter:ReadWrite, id: u32, depth: u32): u
         if failure == 0 { return 0; }
         @push(edges, ShapeEdge { offset: offset as u32, child: success })?;
         @push(edges, ShapeEdge { offset: offset as u32, child: failure })?;
-    } elseif entry.kind == 2 || entry.kind == 3 {
+    } elseif entry.kind == 2 || entry.kind == 3 || entry.kind == 15 {
         kind = 1;
         var i: u32 = 0;
-        if entry.kind == 2 {
+        if entry.kind == 15 {
+            if entry.members_count < 2 || entry.members_count > 65536 { return 0; }
+            var end: u64 = 0;
+            while count < entry.members_count {
+                let field: u32 = typecheck::tuple_element(&em.types:Read, id, count);
+                let offset: u64 = layout::encodable_member_offset(&em.layouts:Read, field, end);
+                let width: u64 = coff_state::type_size(em, field);
+                if offset >= size || width == 0 || width > size - offset { return 0; }
+                let child: u32 = value_shape(em, field, depth + 1)?;
+                if child == 0 { return 0; }
+                @push(edges, ShapeEdge { offset: offset as u32, child: child })?;
+                end = offset + width;
+                count = count + 1;
+            }
+        } elseif entry.kind == 2 {
             let range: layout::FieldRange = layout::field_range(&em.layouts:Read, &em.fields:Read, entry.def);
             i = range.start;
             while i < range.end {
@@ -340,6 +362,14 @@ function resolve_drop_depth(types: &typecheck::TypeTable:Read, fields: &typechec
         best = resolve_drop_depth(types, fields, imported, imported_enums, fields_ordered, dyn_flags, states, depths, e.success);
     } elseif e.kind == 7 {
         best = resolve_drop_depth(types, fields, imported, imported_enums, fields_ordered, dyn_flags, states, depths, e.elem);
+    } elseif e.kind == 15 {
+        var i: u32 = 0;
+        while i < e.members_count {
+            let member: u32 = typecheck::tuple_element(types, id, i);
+            let d: u32 = resolve_drop_depth(types, fields, imported, imported_enums, fields_ordered, dyn_flags, states, depths, member);
+            if d > best { best = d; }
+            i = i + 1;
+        }
     } elseif e.kind == 2 {
         var i: u32 = 0;
         while i < @len(fields.items) as u32 {
@@ -434,7 +464,7 @@ export function drop_value(em: &coff_state::Emitter:ReadWrite, disp: u32, off: u
     if disp == 0 || id == 0 || id > @len(em.types.entries) as u32 || off >= 4294967279u64 || (!indirect && off >= disp as u64) { return false; }
     let offset: u32 = off as u32;
     let e: typecheck::TypeEntry = em.types.entries[id - 1];
-    if e.kind == 2 || e.kind == 7 || e.kind == 9 || e.kind == 11 ||
+    if e.kind == 2 || e.kind == 7 || e.kind == 9 || e.kind == 11 || e.kind == 15 ||
         (e.kind == 3 && mir::enum_count_of(&em.types:Read, &em.enums:Read, &em.imported_enums:Read, id) != 0) {
         return drop_described(em, disp, offset, id, indirect)?;
     }
@@ -617,12 +647,15 @@ export function lower_aggregate(em: &coff_state::Emitter:ReadWrite, inst: &mir::
     let size: u64 = coff_state::type_size(em, inst.value_type_id);
     if size == 0 || size > coff_state::abi_copy_limit() as u64 { return false; }
     var stride: u64 = 0;
-    if agg.kind != 2 {
+    if agg.kind == 15 {
+        if inst.op != 96 || agg.members_count < 2 || agg.members_count > 65536 || agg.members_count != inst.args_count { return false; }
+    } elseif agg.kind != 2 {
         if agg.kind != 7 || agg.length == 0 || size % agg.length != 0 { return false; }
         stride = size / agg.length;
     }
     coff_state::zero_slot_blocks(em, dst_disp, size)?;
     var p: u32 = 0;
+    var end: u64 = 0;
     while p < inst.args_count {
         let value: u32 = func.args[inst.args_start + p];
         let src_disp: u32 = coff_state::slot_of(&em.slots[0..@len(em.slots)]:Read, value);
@@ -630,7 +663,12 @@ export function lower_aggregate(em: &coff_state::Emitter:ReadWrite, inst: &mir::
         let width: u64 = coff_state::type_size(em, value_type);
         var offset: u64 = stride * p as u64;
         if agg.kind == 2 { offset = layout::field_byte_offset_from_table(&em.layouts:Read, &em.fields:Read, agg.def, p); }
+        elseif agg.kind == 15 {
+            if typecheck::tuple_element(&em.types:Read, inst.value_type_id, p) != value_type { return false; }
+            offset = layout::encodable_member_offset(&em.layouts:Read, value_type, end);
+        }
         if src_disp == 0 || offset > size || width == 0 || width > size - offset { return false; }
+        if agg.kind == 15 { end = offset + width; }
         coff_state::copy_bytes_between(em, src_disp, 0, dst_disp, offset as u32, width as u32)?;
         p = p + 1;
     }

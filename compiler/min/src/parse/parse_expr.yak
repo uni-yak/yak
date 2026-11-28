@@ -280,8 +280,33 @@ function parse_atom(p: &parse_core::Parser:ReadWrite, pool: &ast::AstPool:ReadWr
         return make_expr(pool, 26, parse_core::span_at(p, start), array_id as u64)?;
     }
     if parse_core::is_op(p, 26) {
+        let start: u32 = p.pos;
         parse_core::advance(p);
+        if parse_core::tuple_syntax(p) && parse_core::is_op(p, 27) {
+            parse_core::advance(p);
+            let span: types::Span = parse_core::span_range(p, start, p.pos);
+            parse_core::fail_span(p, span, types::error_code(5824))?;
+            return make_expr(pool, 255, span, 0u64)?;
+        }
         let nested: u32 = parse_expr(p, pool, 1, true)?;
+        if parse_core::tuple_syntax(p) && parse_core::is_op(p, 32) {
+            var elements: u32[] = [nested];
+            while parse_core::is_op(p, 32) {
+                parse_core::advance(p);
+                if parse_core::is_op(p, 27) { break; }
+                @push(elements, parse_expr(p, pool, 1, true)?)?;
+                if p.depth_exceeded || p.match_path_exceeded || p.recovery_exceeded { return 0u32; }
+            }
+            parse_core::expect_op(p, 27)?;
+            let span: types::Span = parse_core::span_range(p, start, p.pos);
+            if @len(elements) < 2 {
+                parse_core::fail_span(p, span, types::error_code(5824))?;
+                return make_expr(pool, 255, span, 0u64)?;
+            }
+            let tuple_id: u32 = @len(pool.tuple_exprs) as u32;
+            @push(pool.tuple_exprs, ast::TupleExpr { elements: elements, span: span })?;
+            return make_expr(pool, 33, span, tuple_id as u64)?;
+        }
         parse_core::expect_op(p, 27)?;
         if parse_core::action_syntax(p) && chained_action(pool, nested) != 0 {
             pool.calls[pool.exprs[nested].data].grouped = true;
@@ -423,6 +448,21 @@ function parse_postfix_inner(p: &parse_core::Parser:ReadWrite, pool: &ast::AstPo
             let start: u32 = p.pos;
             let optional: bool = parse_core::is_op(p, 35);
             parse_core::advance(p);
+            if parse_core::tuple_syntax(p) && !optional && (parse_core::is_kind(p, 2) || parse_core::is_kind(p, 18)) {
+                var tuple_index: u32 = 0;
+                if parse_core::is_kind(p, 18) || p.tokens[p.pos].integer_suffix != 0 || p.tokens[p.pos].payload > 4294967294u64 {
+                    parse_core::fail_code(p, p.pos, types::error_code(5826))?;
+                } else {
+                    tuple_index = p.tokens[p.pos].payload as u32;
+                }
+                parse_core::advance(p);
+                let member_id: u32 = @len(pool.members) as u32;
+                let span: types::Span = parse_core::span_range(p, start, p.pos);
+                @push(pool.members, ast::MemberExpr { object: value, name: 0, property: 0, recovery_name: false, optional: false,
+                    nullable_dispatch: false, tag_name: false, payload_name: false, tuple_index: tuple_index, has_tuple_index: true, span: span })?;
+                value = make_expr(pool, 23, span, member_id as u64)?;
+                continue;
+            }
             let union_else: bool = parse_core::option_syntax(p) && parse_core::is_keyword(p, 5);
             var name: u32 = 0;
             if union_else { parse_core::advance(p); }
@@ -437,7 +477,7 @@ function parse_postfix_inner(p: &parse_core::Parser:ReadWrite, pool: &ast::AstPo
             let member_id: u32 = @len(pool.members) as u32;
             @push(pool.members, ast::MemberExpr { object: value, name: name, property: property, recovery_name: recovery, optional: optional,
                 nullable_dispatch: nullable_dispatch, tag_name: name != 0 && name == p.tag_name,
-                payload_name: name != 0 && name == p.payload_name, span: parse_core::span_at(p, start) })?;
+                payload_name: name != 0 && name == p.payload_name, tuple_index: 0, has_tuple_index: false, span: parse_core::span_at(p, start) })?;
             value = make_expr(pool, 23, parse_core::span_at(p, start), member_id as u64)?;
             if !optional && parse_core::action_syntax(p) { next_action = action_name(p, name); }
         } elseif parse_core::is_op(p, 30) {

@@ -109,7 +109,7 @@ export function enum_uncomparable_payload(tt: &typecheck::TypeTable:Read, enums:
                     let id: u32 = enums.items[i].payloads[v];
                     if id != 0 && id <= @len(tt.entries) as u32 {
                         let entry: typecheck::TypeEntry = tt.entries[id - 1];
-                        if entry.kind == TK_FIXED_ARRAY || entry.kind == TK_DYN_ARRAY { return true; }
+                        if entry.kind == TK_FIXED_ARRAY || entry.kind == TK_DYN_ARRAY || entry.kind == 15 { return true; }
                         if entry.kind == TK_LOCAL && equality_has_fields(fields, entry.def, work) { return true; }
                         if work.stop != 0u8 { return false; }
                         if type_import::imported_struct(refs, entry) || type_import::imported_uncomparable_payload(refs, entry)? { return true; }
@@ -151,6 +151,12 @@ export function body_intern(shape: &BodyInferenceBudget:ReadWrite, tt: &typechec
     if shape.intern.exhausted { shape.stop = STOP_INTERN; }
     return id;
 }
+export function body_intern_tuple(shape: &BodyInferenceBudget:ReadWrite, tt: &typecheck::TypeTable:ReadWrite, members: &[u32]): u32!AllocError {
+    let id: u32 = typecheck::intern_tuple_limited(tt, members, &shape.intern:ReadWrite)?;
+    if shape.intern.exhausted { shape.stop = STOP_INTERN; }
+    return id;
+}
+
 export function body_resolve_type_ref(shape: &BodyInferenceBudget:ReadWrite, tt: &typecheck::TypeTable:ReadWrite, refs: &resolve_refs::RefTable:Read, pool: &ast::AstPool:Read, type_id: u32): u32!AllocError {
     if shape.stop != 0u8 { return 0; }
     let id: u32 = typecheck::resolve_type_ref_limited(tt, refs, pool, type_id, &shape.intern:ReadWrite)?;

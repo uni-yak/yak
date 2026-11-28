@@ -1,0 +1,12 @@
+// expected_code: E5827
+// spec: spec/lang/type/tuple.md
+// 即使持有读写借用，也不能从元组中单独移出拥有型元素。
+function bad(borrowed: &(u8[], u8):ReadWrite): void {
+    let wrong: u8[] = @move(borrowed.0);
+    @drop(wrong);
+    return;
+}
+
+function main(): void {
+    return;
+}

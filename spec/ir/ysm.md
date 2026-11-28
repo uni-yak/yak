@@ -181,6 +181,10 @@ format 6 的 header 唯一合法 flags 为 1；bit 0 表示启用本节扩展，
 - 两种名义编码仅用于审计 TypeSig，不向 `dependencies` 节增加记录，也不可用于公开 `.iface`、`ImportRef` 或扩大可见范围。写侧无法确认名义身份时按 Y-4 拒绝。
 - 每条 `drop`（115）在原有源局部之后追加 `guard:u32`；零表示无守卫，非零表示同函数内的可寻址 bool 局部，值为真才读取源并析构。守卫不得用于写入槽位的回滚。写侧拒绝错误类型、种类或越界局部；指令流扫描时拒绝缺失或越界值（Y-4）。
 
+### 4.9 隔离元组候选的审计格式（format 7）
+
+此格式仅供 full 元组候选。实际写入元组 TypeSig 时才使用 format 7，header flags 固定为 3；节和指令后缀与 format 6 相同。操作码 0x10 的有序元素树见[元组](../lang/type/tuple.md)，树中的名义类型仍可使用 4.8 的审计引用。没有写入元组 TypeSig 时仍按 4.7、4.8 选择格式。现有 base 读取入口不接受 format 7；候选门禁独立解码定向审计样本。format 7 不参与已确认基座的格式集合。
+
 ## 五、确定性
 
 5.1 节目录按 `kind` 升序；`dependencies` 按 `DependencyId` 升序；`locals` 按 `LocalId` 升序；`blocks` 按 `BlockId` 升序；`insts` 按块内顺序；臂表按 `VariantId` 升序。

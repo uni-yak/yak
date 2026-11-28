@@ -324,6 +324,14 @@ function resolve_type(tables: &resolve::ResolveTables:ReadWrite, work: &resolve:
             if work.exhausted { return; }
             i = i + 1;
         }
+    } elseif kind == 12 {
+        if data >= @len(pool.tuple_types) as u32 { return; }
+        var i: u32 = 0;
+        while i < @len(pool.tuple_types[data].elements) as u32 {
+            resolve_type(tables, work, refs, bridges, diags, pool, names, deps, imports, scope, pool.tuple_types[data].elements[i])?;
+            if work.exhausted { return; }
+            i = i + 1;
+        }
     } elseif kind == 3 || kind == 8 {
         resolve_type(tables, work, refs, bridges, diags, pool, names, deps, imports, scope, data)?;
         if work.exhausted { return; }
@@ -467,6 +475,14 @@ function resolve_expr(tables: &resolve::ResolveTables:ReadWrite, work: &resolve:
                 if work.exhausted { return; }
                 i = i + 1;
             }
+        }
+    } elseif kind == 33 {
+        if data >= @len(pool.tuple_exprs) as u32 { return; }
+        var i: u32 = 0;
+        while i < @len(pool.tuple_exprs[data].elements) as u32 {
+            resolve_expr(tables, work, refs, bridges, diags, pool, names, deps, imports, scope, pool.tuple_exprs[data].elements[i], false)?;
+            if work.exhausted { return; }
+            i = i + 1;
         }
     } elseif kind == 27 {
         if data < @len(pool.slices) as u32 {

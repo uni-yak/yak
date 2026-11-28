@@ -221,9 +221,9 @@ export function verify_instruction(module: &mir::MirModule:Read, ctx: &mir::MirF
         }
     } elseif op == 96 || op == 97 {
         let agg: typecheck::TypeEntry = module.types.entries[instruction.value_type_id - 1];
-        // 0x60 结构体构造：本地结构体（kind 2）与导入结构体（kind 3）都按字段声明序核验；
+        // 0x60 聚合构造：结构体与元组均按字段或成员声明序核验；
         // 0x61 数组构造：定长数组逐元素，动态数组只接受空字面量。
-        if op == 96 && agg.kind != 2 && agg.kind != 3 { return false; }
+        if op == 96 && agg.kind != 2 && agg.kind != 3 && agg.kind != 15 { return false; }
         if op == 97 && agg.kind != 7 && agg.kind != 6 { return false; }
         // 动态数组只允许空字面量（非空构造在类型检查阶段要求定长数组）。
         if instruction.args_count == 0 {
@@ -246,13 +246,22 @@ export function verify_instruction(module: &mir::MirModule:Read, ctx: &mir::MirF
             }
             if p == 0 || p != instruction.args_count { return false; }
         } else {
+            if agg.kind == 15 {
+                let width: u64 = mir::layout_size(layouts, instruction.value_type_id);
+                if agg.members_count < 2 || agg.members_count > 65536 || agg.members_count != instruction.args_count || width == 0 || width > 4294967295u64 { return false; }
+                // 元组必须能按声明顺序处理全部拥有载荷；未知表示不能退回按位复制。
+                if mir::storage_shape(&module.types:Read, &module.fields:Read, &module.enums:Read,
+                    &module.imported_fields:Read, &module.imported_enums:Read, instruction.value_type_id, 0) == 0 { return false; }
+            }
             var p: u32 = 0;
             var field: u32 = 0;
             while p < instruction.args_count {
                 let item: u32 = ctx.args[instruction.args_start + p];
                 if !defined_local(ctx, item) { return false; }
                 var expected: u32 = agg.elem;
-                if op == 96 {
+                if agg.kind == 15 {
+                    expected = typecheck::tuple_element(&module.types:Read, instruction.value_type_id, p);
+                } elseif op == 96 {
                     while field < @len(module.fields.items) as u32 && module.fields.items[field].def != agg.def { field = field + 1; }
                     if field >= @len(module.fields.items) as u32 { return false; }
                     expected = module.fields.items[field].type_id;
@@ -261,7 +270,7 @@ export function verify_instruction(module: &mir::MirModule:Read, ctx: &mir::MirF
                 if !mir::valid_type(&module.types:Read, expected) || mir::local_type(ctx, item) != expected { return false; }
                 p = p + 1;
             }
-            if op == 96 {
+            if op == 96 && agg.kind == 2 {
                 while field < @len(module.fields.items) as u32 {
                     if module.fields.items[field].def == agg.def { return false; }
                     field = field + 1;

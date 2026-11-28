@@ -313,14 +313,29 @@ export function live_drop_defs_scoped(checked: &typecheck::TypeCheckResult:Read,
     return defs;
 }
 
-export function record_jump_drop(returns: &owner_state::ReturnDropTable:ReadWrite, checked: &typecheck::TypeCheckResult:Read, copy_order: u8, tables: &resolve::ResolveTables:Read, places: &owner_state::PlaceTable:Read, borrows: &owner_state::BorrowState:Read, label: u32, stmt_id: u32, is_continue: bool): void!AllocError {
-    if !returns.enabled { return; }
+// 先保存跳转边的析构计划，再让目标循环不可见的普通位置退出合流。
+export function record_jump_drop(returns: &owner_state::ReturnDropTable:ReadWrite, checked: &typecheck::TypeCheckResult:Read, copy_order: u8, tables: &resolve::ResolveTables:Read, places: &owner_state::PlaceTable:ReadWrite, borrows: &owner_state::BorrowState:Read, label: u32, stmt_id: u32, is_continue: bool, work: &owner_state::OwnerWorkBudget:ReadWrite): void!AllocError {
     var depth: u32 = borrows.depth;
     while depth > 0 {
+        if !owner_state::visit_place_exit(work) { return; }
         depth = depth - 1;
         let frame: owner_state::SliceLoop = borrows.loops[depth];
         if label == 0 || label == 4294967295u32 || label == frame.label {
-            var defs: u32[] = live_drop_defs_scoped(checked, copy_order, tables, places, returns.locals_start, frame.scope, true)?;
+            var defs: u32[] = [];
+            var i: u32 = @len(places.items) as u32;
+            while i > returns.locals_start {
+                if !owner_state::visit_place_exit(work) { return; }
+                i = i - 1;
+                let place: owner_state::PlaceState = places.items[i];
+                if place.def != 0 && place.def <= @len(tables.defs) as u32 {
+                    let def_scope: u32 = tables.defs[place.def - 1].scope;
+                    if def_scope != frame.scope && owner_state::place_exit_scope_encloses(tables, frame.scope, def_scope, work) {
+                        if returns.enabled && owner_state::needs_exit_drop(checked, copy_order, place) { @push(defs, place.def)?; }
+                        if !place.is_out { owner_state::exclude_place_from_merge(places, i); }
+                    }
+                    if work.exit_exhausted { return; }
+                }
+            }
             if @len(defs) != 0 {
                 var edge: u32 = 2;
                 if is_continue { edge = 3; }

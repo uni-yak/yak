@@ -82,10 +82,10 @@ function emit_parse(diags: &diag::DiagBuffer:ReadWrite, errors: &[parse_core::Pa
 
 function scan(): void!AllocError {
     let source: u8[] = host::input_bytes("src")?;
-    var lexed: lex::LexResult = lex::lex_scan_full_sugar(&source[0..@len(source)], 0)?;
+    var lexed: lex::LexResult = lex::lex_scan_full_sugar_tuple(&source[0..@len(source)], 0)?;
     var diags: diag::DiagBuffer = diag::diagbuf_new();
     emit_lex(&diags:ReadWrite, &lexed.diagnostics[0..@len(lexed.diagnostics)])?;
-    var parsed: parse::ParseResult = parse::parse_lexed_sugar(&lexed:Read, 0)?;
+    var parsed: parse::ParseResult = parse::parse_lexed_sugar_tuple(&lexed:Read, 0)?;
     emit_parse(&diags:ReadWrite, &parsed.diagnostics[0..@len(parsed.diagnostics)])?;
     if !diag::diagbuf_has_error(&diags:Read) {
         let lowered_ok: bool = full_desugar::lower_stage1(&parsed:ReadWrite, &diags:ReadWrite)?;

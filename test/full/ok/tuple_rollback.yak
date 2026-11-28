@@ -1,0 +1,38 @@
+// expected_exit: 0
+// expected_stdout: 12
+// expected_stdout: tuple-rollback
+// expected_stdout:
+// spec: spec/lang/type/tuple.md
+foreign write(data: &[u8]): void;
+
+function make(marker: &[u8], byte: u8): u8[]!AllocError {
+    var data: u8[] = [];
+    @push(data, byte)?;
+    write(marker);
+    return data;
+}
+
+function fail(): u8!AllocError {
+    write("\n");
+    return AllocError::OutOfMemory;
+}
+
+function run(): void!AllocError {
+    // 前两个元素已取得资源；第三个元素失败时应清理部分构造值。
+    let value: (u8[], u8[], u8) = (make("1", 11u8)?, make("2", 22u8)?, fail()?);
+    @drop(value);
+    return;
+}
+
+function observe(): void!AllocError {
+    run()?;
+    @assert(false);
+    return;
+}
+
+function main(): void {
+    // 状态只验证错误传播；逐元素释放及其顺序须由分配器探针单独核对。
+    observe();
+    write("tuple-rollback\n");
+    return;
+}

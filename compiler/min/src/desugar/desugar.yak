@@ -21,12 +21,31 @@ function lowered_closed_slice(pool: &ast::AstPool:Read, range: ast::SliceExpr): 
     return one.kind == 2 && one.integer_suffix == 0 && one.data == 1;
 }
 
-function verify_nodes(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite, nullable: bool, union: bool, text: bool, closed_slice: bool): bool!AllocError {
+// 解析池中的元组边必须指向在父节点之前建立的元素。
+function tuple_children(elements: &[u32], parent: u32): bool {
+    if @len(elements) < 2 { return false; }
+    var j: u32 = 0;
+    while j < @len(elements) as u32 {
+        if elements[j] >= parent { return false; }
+        j = j + 1;
+    }
+    return true;
+}
+
+function verify_nodes(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite, nullable: bool, union: bool, text: bool, closed_slice: bool, tuple: bool): bool!AllocError {
     var i: u32 = 0;
     while i < @len(pool.types) as u32 {
         let kind: u8 = pool.types[i].kind;
-        // base 只允许 1..7；8=Nullable<T> 属 full-only 内部形态。
-        if kind == 0 || (kind > 7 && !(nullable && kind == 8) && !(union && kind == 9) && !(text && (kind == 10 || kind == 11))) { emit(diags, 3002, pool.types[i].span)?; }
+        // base 只允许 1..7，其余内部形态必须由对应候选入口启用。
+        if kind == 12 && tuple {
+            let slot: u32 = pool.types[i].data;
+            if slot >= @len(pool.tuple_types) as u32 { emit(diags, 3002, pool.types[i].span)?; }
+            elseif !tuple_children(&pool.tuple_types[slot].elements[0..@len(pool.tuple_types[slot].elements)], i) {
+                emit(diags, 3002, pool.types[i].span)?;
+            }
+        } elseif kind == 0 || (kind > 7 && !(nullable && kind == 8) && !(union && kind == 9) && !(text && (kind == 10 || kind == 11))) {
+            emit(diags, 3002, pool.types[i].span)?;
+        }
         i = i + 1;
     }
     i = 0;
@@ -34,12 +53,26 @@ function verify_nodes(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags:
         let expr: ast::Expr = pool.exprs[i];
         let kind: u8 = expr.kind;
         // 0..5 字面量/名字，13/20..30 base 节点，255 为 parser 错误占位。
-        let base: bool = kind <= 5 || kind == 13 || (kind >= 20 && kind <= 30) || kind == 255 || (nullable && kind == 31) || (union && kind == 32);
+        let base: bool = kind <= 5 || kind == 13 || (kind >= 20 && kind <= 30) || kind == 255 || (nullable && kind == 31) || (union && kind == 32) || (tuple && kind == 33);
         if !base { emit(diags, 3001, expr.span)?; }
         // 纯语法糖只提交 AST；原语节点必须引用词法合同中现有的 base 编号。
         elseif kind == 29 && (expr.data > 65535u64 || !lextables::builtin_is_base(expr.data as u16)) { emit(diags, 3003, expr.span)?; }
         elseif !nullable && kind == 20 && expr.data < @len(pool.binaries) && pool.binaries[expr.data].op == 36 { emit(diags, 3001, expr.span)?; }
-        elseif !nullable && kind == 23 && expr.data < @len(pool.members) && pool.members[expr.data].optional { emit(diags, 3001, expr.span)?; }
+        elseif kind == 23 && expr.data < @len(pool.members) {
+            let member: ast::MemberExpr = pool.members[expr.data];
+            if !nullable && member.optional { emit(diags, 3001, expr.span)?; }
+            elseif member.has_tuple_index && (!tuple || member.name != 0 || member.property != 0 || member.optional ||
+                member.recovery_name || member.nullable_dispatch || member.tag_name || member.payload_name || member.object >= i) {
+                emit(diags, 3002, expr.span)?;
+            }
+        }
+        elseif kind == 33 {
+            let slot: u64 = expr.data;
+            if slot >= @len(pool.tuple_exprs) { emit(diags, 3002, expr.span)?; }
+            elseif !tuple_children(&pool.tuple_exprs[slot].elements[0..@len(pool.tuple_exprs[slot].elements)], i) {
+                emit(diags, 3002, expr.span)?;
+            }
+        }
         elseif kind == 27 && expr.data < @len(pool.slices) {
             let range: ast::SliceExpr = pool.slices[expr.data];
             if range.inclusive_upper != 4294967295u32 && (!closed_slice || !lowered_closed_slice(pool, range)) { emit(diags, 3002, expr.span)?; }
@@ -68,25 +101,25 @@ function verify_nodes(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags:
 }
 
 export function verify_base(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
-    return verify_nodes(file, pool, diags, false, false, false, false)?;
+    return verify_nodes(file, pool, diags, false, false, false, false, false)?;
 }
 
 // 只供首批待确认候选；除此以外仍按基座节点集合校验。
 export function verify_stage1_candidate(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
-    return verify_nodes(file, pool, diags, false, false, false, true)?;
+    return verify_nodes(file, pool, diags, false, false, false, true, pool.tuple_syntax)?;
 }
 
 // 可空节点保留到类型检查；仍对其他未登记的形态执行同一结构校验。
 export function verify_nullable_frontend(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
-    return verify_nodes(file, pool, diags, pool.option_syntax, false, false, false)?;
+    return verify_nodes(file, pool, diags, pool.option_syntax, false, false, false, false)?;
 }
 
 export function verify_union_frontend(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
-    return verify_nodes(file, pool, diags, pool.option_syntax, pool.union_syntax, false, false)?;
+    return verify_nodes(file, pool, diags, pool.option_syntax, pool.union_syntax, false, false, false)?;
 }
 
 export function verify_text_frontend(file: &ast::AstFile:Read, pool: &ast::AstPool:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
-    return verify_nodes(file, pool, diags, false, false, pool.text_syntax, false)?;
+    return verify_nodes(file, pool, diags, false, false, pool.text_syntax, false, false)?;
 }
 
 // 边由名称解析提供。两个端点都是当前模块内顶层绑定的顺序编号。

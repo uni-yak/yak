@@ -364,7 +364,7 @@ export function typecheck_unit_with_snapshot_budget(file: &ast::AstFile:Read, po
     typecheck::ensure_def_types(&defs:ReadWrite, @len(resolution.result.tables.defs) as u32)?;
     let tables: &resolve::ResolveTables = &resolution.result.tables:Read;
     let refs: &resolve_refs::RefTable = &resolution.refs:Read;
-    if (pool.option_syntax || pool.union_syntax) && !typecheck_checks::check_carrier_types(pool, refs, &tt:ReadWrite, work, diags)? { return empty_result(); }
+    if (pool.option_syntax || pool.union_syntax || pool.tuple_syntax) && !typecheck_checks::check_carrier_types(pool, refs, &tt:ReadWrite, work, diags)? { return empty_result(); }
     typecheck_checks::collect_declarations(file, pool, resolution, tables, refs, &tt:ReadWrite, &funcs:ReadWrite, &defs:ReadWrite, &fields:ReadWrite, &enums:ReadWrite, work, document)?;
     typecheck::release_intern_index(work);
     if work.exhausted {

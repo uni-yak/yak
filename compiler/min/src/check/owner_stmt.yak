@@ -27,7 +27,7 @@ export function check_local_decl(pool: &ast::AstPool:Read, refs: &resolve_refs::
         let source: u32 = owner_state::indexed_place_root(pool, refs, work, local.init);
         if owner_state::is_owning_projection(pool, checked, borrows.copy_order, local.init) {
             // let 初始化从 owning 聚合取出投影值属于部分移动（owner.md 2.5 / OW-10）。
-            owner_state::emit(diags, types::error_code(6205), pool.exprs[local.init].span)?;
+            owner_state::emit(diags, owner_state::projection_move_code(pool, local.init), pool.exprs[local.init].span)?;
             owner_expr::check_expr_ownership(pool, refs, checked, tables, places, borrows, history, diags, returns, work, local.init, scope)?;
             if owner_state::owner_work_stopped(work) { return; }
         } elseif (init_kind == 0 || init_kind == 25) && source != 0 && owner_state::expr_is_owning(checked, borrows.copy_order, local.init) {
@@ -88,7 +88,7 @@ export function check_assign_stmt(pool: &ast::AstPool:Read, refs: &resolve_refs:
     let source: u32 = owner_state::indexed_place_root(pool, refs, work, assign.value);
     if owner_state::is_owning_projection(pool, checked, borrows.copy_order, assign.value) {
         // 赋值右侧从 owning 聚合取出投影值属于部分移动（owner.md 2.5 / OW-10）。
-        owner_state::emit(diags, types::error_code(6205), pool.exprs[assign.value].span)?;
+        owner_state::emit(diags, owner_state::projection_move_code(pool, assign.value), pool.exprs[assign.value].span)?;
         owner_expr::check_expr_ownership(pool, refs, checked, tables, places, borrows, history, diags, returns, work, assign.value, scope)?;
         if owner_state::owner_work_stopped(work) { return; }
     } elseif (value_kind == 0 || value_kind == 25) && source != 0 && owner_state::expr_is_owning(checked, borrows.copy_order, assign.value) {

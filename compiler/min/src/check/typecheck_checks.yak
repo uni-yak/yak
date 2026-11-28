@@ -506,6 +506,23 @@ export function run_integer_checks(pool: &ast::AstPool:Read, tt: &typecheck::Typ
     return;
 }
 
+// 诊断沿数组及包装定位到真正违规的成员，不将外层聚合误标为元素。
+function tuple_member_span(pool: &ast::AstPool:Read, node: u32): types::Span {
+    var position: u32 = node;
+    while position < @len(pool.types) as u32 {
+        let current: ast::Type = pool.types[position];
+        var inner: u32 = position;
+        if current.kind == 2 && current.data < @len(pool.fixed_arrays) as u32 {
+            inner = pool.fixed_arrays[current.data].element;
+        } elseif current.kind == 3 || current.kind == 8 {
+            inner = current.data;
+        }
+        if inner >= position { return current.span; }
+        position = inner;
+    }
+    return types::Span { file: 0, offset: 0, length: 0 };
+}
+
 export function check_carrier_types(pool: &ast::AstPool:Read, refs: &resolve_refs::RefTable:Read, tt: &typecheck::TypeTable:ReadWrite, work: &typecheck::InternBudget:ReadWrite, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
     var i: u32 = 0;
     var accepted: bool = true;
@@ -517,6 +534,31 @@ export function check_carrier_types(pool: &ast::AstPool:Read, refs: &resolve_ref
             if inner != 0 && !typecheck::nullable_payload_allowed(tt, inner) {
                 typecheck::emit(diags, types::error_code(5813), node.span)?;
                 accepted = false;
+            }
+        } elseif node.kind == 12 {
+            if node.data < @len(pool.tuple_types) as u32 && @len(pool.tuple_types[node.data].elements) > 65536 {
+                typecheck::emit(diags, types::error_code(5510), node.span)?;
+                return false;
+            }
+            let value: u32 = typecheck::resolve_type_ref_limited(tt, refs, pool, i, work)?;
+            if work.exhausted { return false; }
+            if value == 0 && accepted {
+                var span: types::Span = node.span;
+                if node.data < @len(pool.tuple_types) as u32 {
+                    var element: u32 = 0;
+                    while element < @len(pool.tuple_types[node.data].elements) as u32 {
+                        let child: u32 = pool.tuple_types[node.data].elements[element];
+                        let member: u32 = typecheck::resolve_type_ref_limited(tt, refs, pool, child, work)?;
+                        if work.exhausted { return false; }
+                        if member == 0 || !typecheck::tuple_element_allowed(&*tt:Read, member) {
+                            span = tuple_member_span(pool, child);
+                            break;
+                        }
+                        element = element + 1u32;
+                    }
+                }
+                typecheck::emit(diags, types::error_code(5825), span)?;
+                return false;
             }
         } elseif node.kind == 9 {
             let value: u32 = typecheck::resolve_type_ref_limited(tt, refs, pool, i, work)?;

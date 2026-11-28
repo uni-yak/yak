@@ -136,6 +136,10 @@ export function load_target_interface(bytes: &[u8], profile: u32, diags: &diag::
     return iface_read::load_target_interface(bytes, profile, diags)?;
 }
 
+export function load_candidate_interface(bytes: &[u8], profile: u32, diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
+    return iface_read::load_candidate_interface(bytes, profile, diags)?;
+}
+
 export function load_expected_interface(bytes: &[u8], module_name: &[u8], digest: &[u8], diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
     return iface_read::load_expected_interface(bytes, module_name, digest, diags)?;
 }
@@ -177,7 +181,8 @@ export function verify_dependency_layouts(candidates: &[iface::LoadedInterface]:
             j = j + 1;
         }
         let before: u32 = diag::diagbuf_count(diags);
-        if !iface_layout_check::checked_layouts(loaded, &exports[0..@len(exports)]:Read, &binding:Read, candidates, diags)? {
+        var tuple_seen: bool = false;
+        if !iface_layout_check::checked_layouts(loaded, &exports[0..@len(exports)]:Read, &binding:Read, candidates, diags, &tuple_seen:ReadWrite)? {
             if diag::diagbuf_count(diags) == before { iface::emit_unsupported(diags)?; }
             return false;
         }
@@ -237,6 +242,6 @@ export function add_binary_dependency(deps: &resolve_refs::DependencySet:ReadWri
         @push(dependencies, resolve_refs::IfaceDependency { module: @move(name), digest: @move(key) })?;
         i = i + 1;
     }
-    @push(deps.ifaces, resolve_refs::Iface { module: @move(module_bytes), names: @move(name_bytes), sigs: @move(sig_bytes), exports: @move(exports), enum_members: @move(enum_members), struct_fields: @move(struct_fields), digest: @move(digest), dependencies: @move(dependencies), privates: @move(privates) })?;
+    @push(deps.ifaces, resolve_refs::Iface { module: @move(module_bytes), names: @move(name_bytes), sigs: @move(sig_bytes), exports: @move(exports), enum_members: @move(enum_members), struct_fields: @move(struct_fields), digest: @move(digest), dependencies: @move(dependencies), privates: @move(privates), tuple_sigs: loaded.tuple_sigs })?;
     return;
 }

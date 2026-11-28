@@ -46,7 +46,7 @@
 | `lang/type/f32.md` | full | 草案-可实施 | 不适用 | 未实现 | base 期浮点拒绝已封闭（E1007 / E5002）；浮点数值语义未定义 |
 | `lang/type/f64.md` | full | 草案-可实施 | 不适用 | 未实现 | base 期浮点拒绝已封闭（E1007 / E5002）；浮点数值语义未定义 |
 | `lang/type/string.md` | full | 草案-可实施 | 不适用 | 未实现 | 拥有型 UTF-8 `string`、只读 UTF-8 视图 `&string`、借用转换 |
-| `lang/type/tuple.md` | full | 草案 | 不适用 | 未实现 | 元组，脱糖为匿名结构体；full 未激活：TP-1、TP-2、TP-3、TP-4 |
+| `lang/type/tuple.md` | full | 草案 | 不适用 | 未实现 | S-11，有序结构元组，隔离候选；未激活：TP-1、TP-2、TP-3、TP-4 |
 | `lang/type/void.md` | base | 草案 | 未实现 | 未实现 | 空返回类型，仅返回位 |
 | `lang/type/struct.md` | base / full | 草案 | 未实现 | 未实现 | 名义记录，字段集合固定 |
 | `lang/type/array.md` | base | 草案 | 未实现 | 未实现 | `[T; N]` 定长与 `T[]` 动态数组 |

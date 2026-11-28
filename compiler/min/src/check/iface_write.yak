@@ -35,6 +35,7 @@ function write_interface_core(file: &ast::AstFile:Read, pool: &ast::AstPool:Read
     let map: iface::ExportMap = iface_write_sections::map_of_exports(&sorted[0..@len(sorted)]:Read)?;
     let export_kinds: u32[] = iface_write_sections::local_error_exports(&sorted[0..@len(sorted)]:Read)?;
     var sig_data: iface::ByteSink = iface::ByteSink { bytes: [] };
+    var tuple_used: bool = false;
     var name_data: iface::ByteSink = iface::ByteSink { bytes: [] };
     var export_data: iface::ByteSink = iface::ByteSink { bytes: [] };
     var name_offs: u32[] = [];
@@ -57,7 +58,7 @@ function write_interface_core(file: &ast::AstFile:Read, pool: &ast::AstPool:Read
     while next < @len(sorted) as u32 {
         if sorted[next].kind == 1 {
             let begin: u32 = @len(sig_data.bytes) as u32;
-            iface::encode_function_for(&tc.types:Read, &tc.funcs:Read, &map:Read, sorted[next].def, &sig_data:ReadWrite, diags, &export_kinds[0..@len(export_kinds)]:Read, loaded, order, @len(order) as u32)?;
+            iface::encode_function_for(&tc.types:Read, &tc.funcs:Read, &map:Read, sorted[next].def, &sig_data:ReadWrite, diags, &export_kinds[0..@len(export_kinds)]:Read, loaded, order, @len(order) as u32, &tuple_used:ReadWrite)?;
             sig_offs[next] = begin;
             sig_lens[next] = @len(sig_data.bytes) as u32 - begin;
         }
@@ -65,7 +66,7 @@ function write_interface_core(file: &ast::AstFile:Read, pool: &ast::AstPool:Read
     }
     // 签名失败时不能将部分编码封装成带摘要的接口。
     if diags.has_error { return iface::InterfaceResult { data: iface::ByteSink { bytes: [] }, export_count: 0, digest: [] }; }
-    let type_secs: iface_write_sections::TypeSections = iface_write_sections::encode_type_sections(file, pool, resolution, names, tc, layouts, &sorted[0..@len(sorted)]:Read, &map:Read, &export_kinds[0..@len(export_kinds)]:Read, loaded, order, &name_data:ReadWrite, &sig_data:ReadWrite, &aux_offs:ReadWrite, diags)?;
+    let type_secs: iface_write_sections::TypeSections = iface_write_sections::encode_type_sections(file, pool, resolution, names, tc, layouts, &sorted[0..@len(sorted)]:Read, &map:Read, &export_kinds[0..@len(export_kinds)]:Read, loaded, order, &name_data:ReadWrite, &sig_data:ReadWrite, &aux_offs:ReadWrite, diags, &tuple_used:ReadWrite)?;
     // 描述符失败后同样不生成接口容器。
     if diags.has_error { return iface::InterfaceResult { data: iface::ByteSink { bytes: [] }, export_count: 0, digest: [] }; }
     let module_off: u32 = @len(name_data.bytes) as u32;
@@ -135,8 +136,16 @@ function write_interface_core(file: &ast::AstFile:Read, pool: &ast::AstPool:Read
     output.bytes[2] = 73;
     output.bytes[3] = 70;
     iface_write_sections::set_u16(&output.bytes:ReadWrite, 4, 2);
-    // header flags bit 0 声明含私有名节；旧接口（flags=0）由加载器拒绝。
-    iface_write_sections::set_u16(&output.bytes:ReadWrite, 6, 1);
+    // bit 0 为私有名节；只有候选实际写出元组 TypeSig 才设置 bit 1。
+    var flags: u16 = 1;
+    if tuple_used {
+        if !pool.tuple_syntax {
+            iface::emit_unsupported(diags)?;
+            return iface::InterfaceResult { data: iface::ByteSink { bytes: [] }, export_count: 0, digest: [] };
+        }
+        flags = 3;
+    }
+    iface_write_sections::set_u16(&output.bytes:ReadWrite, 6, flags);
     iface_write_sections::set_u32(&output.bytes:ReadWrite, 8, profile);
     iface_write_sections::set_u16(&output.bytes:ReadWrite, 12, 15);
     iface_write_sections::set_u16(&output.bytes:ReadWrite, 14, 0);

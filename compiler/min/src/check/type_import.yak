@@ -106,6 +106,17 @@ function import_slot_cached_inner(tt: &typecheck::TypeTable:ReadWrite, cache: &S
         if elem == 0 { return 0; }
         return typecheck::intern_fixed_array(tt, elem, slot.c)?;
     }
+    if slot.kind == 12 {
+        var elements: u32[] = [];
+        var i: u32 = 0;
+        while i < slot.b {
+            let elem: u32 = import_slot_cached_inner(tt, cache, slots, slot.a + i, dep, depth + 1)?;
+            if elem == 0 { return 0; }
+            @push(elements, elem)?;
+            i = i + 1;
+        }
+        return typecheck::intern_tuple(tt, &elements[0..@len(elements)]:Read)?;
+    }
     if slot.kind == 11 {
         let elem: u32 = import_slot_cached_inner(tt, cache, slots, slot.a, dep, depth + 1)?;
         if elem == 0 { return 0; }
@@ -182,6 +193,17 @@ export function specialize_slot(tt: &typecheck::TypeTable:ReadWrite, slots: &[re
         let elem: u32 = specialize_slot(tt, slots, slot.a, dep, args, depth + 1)?;
         if elem == 0 { return 0; }
         return typecheck::intern_dyn_array(tt, elem)?;
+    }
+    if slot.kind == 12 {
+        var elements: u32[] = [];
+        var i: u32 = 0;
+        while i < slot.b {
+            let elem: u32 = specialize_slot(tt, slots, slot.a + i, dep, args, depth + 1)?;
+            if elem == 0 { return 0; }
+            @push(elements, elem)?;
+            i = i + 1;
+        }
+        return typecheck::intern_tuple(tt, &elements[0..@len(elements)]:Read)?;
     }
     if slot.kind == 11 {
         let elem: u32 = specialize_slot(tt, slots, slot.a, dep, args, depth + 1)?;

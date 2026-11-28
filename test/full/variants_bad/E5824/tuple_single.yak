@@ -1,0 +1,7 @@
+// expected_code: E5824
+// spec: spec/lang/type/tuple.md
+// 单元素带逗号不是括号分组，而是不受支持的单元素元组。
+function main(): void {
+    let single: u8 = (17u8,);
+    return;
+}

@@ -21,6 +21,7 @@ const TK_FN_REF: u8 = 8;
 const TK_FALLIBLE: u8 = 9;
 const TK_NULLABLE: u8 = 10;
 const TK_ERROR_SET: u8 = 11;
+const TK_TUPLE: u8 = 15;
 
 export struct ByteSink { bytes: u8[] }
 export struct ExportMap { defs: u32[], exports: u32[] }
@@ -35,7 +36,7 @@ export struct LoadedExport { name_off: u32, name_len: u16, kind: u8, flags: u8, 
 // 未导出顶层声明的名称与种类；只用于把“未导出”与“不存在”区分开。
 export struct LoadedPrivate { name_off: u32, name_len: u16, kind: u8, name_hash: u64 }
 export struct LoadedDependency { name_off: u32, name_len: u16, digest: u8[] }
-export struct LoadedInterface { module_name: u8[], name_bytes: u8[], dependencies: LoadedDependency[], sig_bytes: u8[], exports: LoadedExport[], digest: u8[], summaries: LoadedSummary[], enum_descriptors: LoadedEnumDescriptor[], enum_members: LoadedEnumMember[], enum_name_index: NameIndexRecord[], struct_descriptors: LoadedStructDescriptor[], struct_fields: LoadedStructField[], struct_field_name_index: NameIndexRecord[], privates: LoadedPrivate[] }
+export struct LoadedInterface { module_name: u8[], name_bytes: u8[], dependencies: LoadedDependency[], sig_bytes: u8[], exports: LoadedExport[], digest: u8[], summaries: LoadedSummary[], enum_descriptors: LoadedEnumDescriptor[], enum_members: LoadedEnumMember[], enum_name_index: NameIndexRecord[], struct_descriptors: LoadedStructDescriptor[], struct_fields: LoadedStructField[], struct_field_name_index: NameIndexRecord[], privates: LoadedPrivate[], tuple_sigs: bool }
 
 // 类型表形参与模块同名时，通过本地入口构造名义错误码。
 function iface_error(raw: u16): types::ErrorCode { return types::error_code(raw); }
@@ -253,7 +254,8 @@ export function encode_type(types: &typecheck::TypeTable:Read, map: &ExportMap:R
     let export_kinds: u32[] = [];
     let loaded: LoadedInterface[] = [];
     let order: u32[] = [];
-    encode_type_for(types, map, type_id, sink, diags, &export_kinds[0..0]:Read, &loaded[0..0]:Read, &order[0..0]:Read, dependency_count, false, 1)?;
+    var tuple_used: bool = false;
+    encode_type_for(types, map, type_id, sink, diags, &export_kinds[0..0]:Read, &loaded[0..0]:Read, &order[0..0]:Read, dependency_count, false, 1, &tuple_used:ReadWrite)?;
     return;
 }
 // 非空排名表示编码接口；此时 loaded 与 order 给出该接口的依赖身份，用于校验依赖名义目标。
@@ -277,11 +279,11 @@ function stored_nominal_known(loaded: &[LoadedInterface]:Read, order: &[u32]:Rea
     }
     return false;
 }
-export function encode_type_for(types: &typecheck::TypeTable:Read, map: &ExportMap:Read, type_id: u32, sink: &ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, export_kinds: &[u32]:Read, loaded: &[LoadedInterface]:Read, order: &[u32]:Read, dependency_count: u32, stored_member: bool, depth: u32): void!AllocError {
-    encode_type_at(types, map, type_id, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, !stored_member, depth)?;
+export function encode_type_for(types: &typecheck::TypeTable:Read, map: &ExportMap:Read, type_id: u32, sink: &ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, export_kinds: &[u32]:Read, loaded: &[LoadedInterface]:Read, order: &[u32]:Read, dependency_count: u32, stored_member: bool, depth: u32, tuple_used: &bool:ReadWrite): void!AllocError {
+    encode_type_at(types, map, type_id, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, !stored_member, depth, tuple_used)?;
     return;
 }
-function encode_type_at(types: &typecheck::TypeTable:Read, map: &ExportMap:Read, type_id: u32, sink: &ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, export_kinds: &[u32]:Read, loaded: &[LoadedInterface]:Read, order: &[u32]:Read, dependency_count: u32, stored_member: bool, allow_view: bool, depth: u32): void!AllocError {
+function encode_type_at(types: &typecheck::TypeTable:Read, map: &ExportMap:Read, type_id: u32, sink: &ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, export_kinds: &[u32]:Read, loaded: &[LoadedInterface]:Read, order: &[u32]:Read, dependency_count: u32, stored_member: bool, allow_view: bool, depth: u32, tuple_used: &bool:ReadWrite): void!AllocError {
     if depth > SIGNATURE_DEPTH { emit(diags, iface_error(9001))?; return; }
     if type_id == 0 || type_id > @len(types.entries) as u32 { emit_unsupported(diags)?; return; }
     let kind: u8 = types.entries[type_id - 1].kind;
@@ -318,18 +320,18 @@ function encode_type_at(types: &typecheck::TypeTable:Read, map: &ExportMap:Read,
     } elseif kind == TK_FIXED_ARRAY {
         put_u8(sink, 5)?;
         put_u64(sink, types.entries[type_id - 1].length)?;
-        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
     } elseif kind == TK_DYN_ARRAY {
         put_u8(sink, 6)?;
-        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
     } elseif kind == TK_REF {
         put_u8(sink, 7)?;
         put_u8(sink, types.entries[type_id - 1].cap)?;
-        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
     } elseif kind == TK_SLICE {
         put_u8(sink, 8)?;
         put_u8(sink, types.entries[type_id - 1].cap)?;
-        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
     } elseif kind == TK_FN_REF {
         // 格式中的形参数为 u16，不能截断内部计数。
         if types.entries[type_id - 1].members_count > 65535 { emit(diags, iface_error(9001))?; return; }
@@ -341,13 +343,13 @@ function encode_type_at(types: &typecheck::TypeTable:Read, map: &ExportMap:Read,
         put_u16(sink, types.entries[type_id - 1].members_count as u16)?;
         var i: u32 = 0;
         while i < types.entries[type_id - 1].members_count {
-            encode_type_at(types, map, types.members[start + i], sink, diags, export_kinds, loaded, order, dependency_count, false, true, depth + 1)?;
+            encode_type_at(types, map, types.members[start + i], sink, diags, export_kinds, loaded, order, dependency_count, false, true, depth + 1, tuple_used)?;
             i = i + 1;
         }
-        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, false, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, false, false, depth + 1, tuple_used)?;
     } elseif kind == TK_FALLIBLE {
         put_u8(sink, 10)?;
-        encode_type_at(types, map, types.entries[type_id - 1].success, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].success, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
         let errorset: u32 = types.entries[type_id - 1].elem;
         if errorset == 0 || errorset > @len(types.entries) as u32 { emit_unsupported(diags)?; return; }
         let set: typecheck::TypeEntry = types.entries[errorset - 1];
@@ -395,7 +397,7 @@ function encode_type_at(types: &typecheck::TypeTable:Read, map: &ExportMap:Read,
         i = 0;
         while i < set.members_count {
             let id: u32 = types.members[set.members_start + i];
-            encode_type_at(types, map, id, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+            encode_type_at(types, map, id, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
             i = i + 1;
         }
     } elseif kind == TK_ERROR_SET {
@@ -413,12 +415,28 @@ function encode_type_at(types: &typecheck::TypeTable:Read, map: &ExportMap:Read,
             if id == 0 || id > @len(types.entries) as u32 { emit_unsupported(diags)?; return; }
             let member: typecheck::TypeEntry = types.entries[id - 1];
             if (member.kind == TK_BUILTIN && member.builtin != 4108) || (member.kind != TK_BUILTIN && member.kind != TK_LOCAL && member.kind != TK_IMPORTED) { emit_unsupported(diags)?; return; }
-            encode_type_at(types, map, id, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+            encode_type_at(types, map, id, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
             mi = mi + 1;
+        }
+    } elseif kind == TK_TUPLE {
+        let entry: typecheck::TypeEntry = types.entries[type_id - 1];
+        let total: u32 = @len(types.members) as u32;
+        if entry.members_count < 2 || entry.members_count > 65536 || entry.members_start > total || entry.members_count > total - entry.members_start { emit_unsupported(diags)?; return; }
+        // 元组没有声明身份；只按位置写出完整元素签名。
+        *tuple_used = true;
+        put_u8(sink, 16)?;
+        put_u32(sink, entry.members_count)?;
+        var i: u32 = 0;
+        while i < entry.members_count {
+            let child: u32 = types.members[entry.members_start + i];
+            if !typecheck::tuple_element_allowed(types, child) { emit_unsupported(diags)?; return; }
+            encode_type_at(types, map, child, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
+            if diags.has_error { return; }
+            i = i + 1;
         }
     } elseif kind == TK_NULLABLE {
         put_u8(sink, 11)?;
-        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1)?;
+        encode_type_at(types, map, types.entries[type_id - 1].elem, sink, diags, export_kinds, loaded, order, dependency_count, stored_member, false, depth + 1, tuple_used)?;
     } else {
         emit_unsupported(diags)?;
     }
@@ -428,10 +446,11 @@ export function encode_function_signature(types: &typecheck::TypeTable:Read, fun
     let export_kinds: u32[] = [];
     let loaded: LoadedInterface[] = [];
     let order: u32[] = [];
-    encode_function_for(types, funcs, map, def, sink, diags, &export_kinds[0..0]:Read, &loaded[0..0]:Read, &order[0..0]:Read, dependency_count)?;
+    var tuple_used: bool = false;
+    encode_function_for(types, funcs, map, def, sink, diags, &export_kinds[0..0]:Read, &loaded[0..0]:Read, &order[0..0]:Read, dependency_count, &tuple_used:ReadWrite)?;
     return;
 }
-export function encode_function_for(types: &typecheck::TypeTable:Read, funcs: &typecheck::FuncTable:Read, map: &ExportMap:Read, def: u32, sink: &ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, export_kinds: &[u32]:Read, loaded: &[LoadedInterface]:Read, order: &[u32]:Read, dependency_count: u32): void!AllocError {
+export function encode_function_for(types: &typecheck::TypeTable:Read, funcs: &typecheck::FuncTable:Read, map: &ExportMap:Read, def: u32, sink: &ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, export_kinds: &[u32]:Read, loaded: &[LoadedInterface]:Read, order: &[u32]:Read, dependency_count: u32, tuple_used: &bool:ReadWrite): void!AllocError {
     var index: u32 = 0;
     while index < @len(funcs.items) as u32 {
         if funcs.items[index].def == def { break; }
@@ -443,10 +462,10 @@ export function encode_function_for(types: &typecheck::TypeTable:Read, funcs: &t
     put_u16(sink, @len(funcs.items[index].params) as u16)?;
     var p: u32 = 0;
     while p < @len(funcs.items[index].params) as u32 {
-        encode_type_at(types, map, funcs.items[index].params[p], sink, diags, export_kinds, loaded, order, dependency_count, false, true, 1)?;
+        encode_type_at(types, map, funcs.items[index].params[p], sink, diags, export_kinds, loaded, order, dependency_count, false, true, 1, tuple_used)?;
         p = p + 1;
     }
-    encode_type_at(types, map, funcs.items[index].ret, sink, diags, export_kinds, loaded, order, dependency_count, false, false, 1)?;
+    encode_type_at(types, map, funcs.items[index].ret, sink, diags, export_kinds, loaded, order, dependency_count, false, false, 1, tuple_used)?;
     return;
 }
 

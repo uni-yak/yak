@@ -24,6 +24,7 @@ const TK_FN_REF: u8 = 8;
 const TK_FALLIBLE: u8 = 9;
 const TK_NULLABLE: u8 = 10;
 const TK_ERROR_SET: u8 = 11;
+const TK_TUPLE: u8 = 15;
 
 function infer_primitive(shape: &typecheck_shape::BodyInferenceBudget:ReadWrite, expr_types: &typecheck::ExprTypeTable:ReadWrite, tt: &typecheck::TypeTable:ReadWrite, funcs: &typecheck::FuncTable:Read, defs: &typecheck::DefTypeTable:Read, fields: &typecheck::FieldTable:Read, enums: &typecheck::EnumTable:Read, refs: &resolve_refs::RefTable:Read, diags: &diag::DiagBuffer:ReadWrite, pool: &ast::AstPool:Read, ret_type: u32, call: u32, builtin: u32, expected: u32): u32!AllocError {
     let count: u32 = @len(pool.calls[call].args) as u32;
@@ -480,9 +481,55 @@ function infer_array_expr(shape: &typecheck_shape::BodyInferenceBudget:ReadWrite
     return typecheck_shape::body_intern(shape, tt, TK_DYN_ARRAY, elem, 0)?;
 }
 
+function infer_tuple_expr(shape: &typecheck_shape::BodyInferenceBudget:ReadWrite, expr_types: &typecheck::ExprTypeTable:ReadWrite, tt: &typecheck::TypeTable:ReadWrite, funcs: &typecheck::FuncTable:Read, defs: &typecheck::DefTypeTable:Read, fields: &typecheck::FieldTable:Read, enums: &typecheck::EnumTable:Read, refs: &resolve_refs::RefTable:Read, diags: &diag::DiagBuffer:ReadWrite, pool: &ast::AstPool:Read, ret_type: u32, data: u32, span: types::Span, expected: u32): u32!AllocError {
+    if data >= @len(pool.tuple_exprs) as u32 { return 0; }
+    let count: u64 = @len(pool.tuple_exprs[data].elements);
+    if count < 2 { typecheck::emit(diags, types::error_code(5824), span)?; return 0; }
+    if count > 65536 { typecheck::emit(diags, types::error_code(5510), span)?; return 0; }
+    let dimensions: u32 = count as u32;
+    if expected != 0 && tt.entries[expected - 1].kind == TK_TUPLE && tt.entries[expected - 1].members_count != dimensions {
+        typecheck::emit(diags, types::error_code(5001), span)?;
+        return 0;
+    }
+    var members: u32[] = [];
+    var i: u32 = 0;
+    var valid: bool = true;
+    while i < dimensions {
+        if shape.array_limited && !typecheck_shape::array_charge(shape) { return 0; }
+        let child: u32 = pool.tuple_exprs[data].elements[i];
+        // 上下文只流向同一位置；任何一个元素都不会定型相邻元素。
+        let wanted: u32 = typecheck::tuple_element(&*tt:Read, expected, i);
+        let before: u64 = diag::diagbuf_events(diags);
+        let actual: u32 = infer_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, child, wanted)?;
+        if shape.stop != 0 { return 0; }
+        if actual == 0 {
+            if diag::diagbuf_events(diags) == before && refs.pending_names == 0 {
+                var code: u16 = 5001;
+                if typecheck_shape::integer_shape(pool, refs, shape, child, false) { code = 5005; }
+                if shape.stop != 0 { return 0; }
+                typecheck::emit(diags, types::error_code(code), pool.exprs[child].span)?;
+            }
+            valid = false;
+        } elseif !typecheck::tuple_element_allowed(&*tt:Read, actual) {
+            typecheck::emit(diags, types::error_code(5825), pool.exprs[child].span)?;
+            valid = false;
+        } elseif wanted != 0 && actual != wanted {
+            typecheck::emit(diags, types::error_code(5001), pool.exprs[child].span)?;
+            valid = false;
+        } else { @push(members, actual)?; }
+        i = i + 1;
+    }
+    if !valid { return 0; }
+    return typecheck_shape::body_intern_tuple(shape, tt, &members[0..@len(members)]:Read)?;
+}
+
 function infer_slice_expr(shape: &typecheck_shape::BodyInferenceBudget:ReadWrite, expr_types: &typecheck::ExprTypeTable:ReadWrite, tt: &typecheck::TypeTable:ReadWrite, funcs: &typecheck::FuncTable:Read, defs: &typecheck::DefTypeTable:Read, fields: &typecheck::FieldTable:Read, enums: &typecheck::EnumTable:Read, refs: &resolve_refs::RefTable:Read, diags: &diag::DiagBuffer:ReadWrite, pool: &ast::AstPool:Read, ret_type: u32, data: u32): u32!AllocError {
     if data >= @len(pool.slices) as u32 { return 0; }
     let object_type: u32 = infer_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, pool.slices[data].object, 0)?;
+    if typecheck::tuple_projection_host(&*tt:Read, object_type) != 0 {
+        typecheck::emit(diags, types::error_code(5826), pool.slices[data].span)?;
+        return 0;
+    }
     let low: u32 = pool.slices[data].low;
     let high: u32 = pool.slices[data].high;
     let low_type: u32 = typecheck_shape::slice_bound_expected(shape, tt, pool, low)?;
@@ -664,6 +711,10 @@ function infer_expr_inner(shape: &typecheck_shape::BodyInferenceBudget:ReadWrite
         if data >= @len(pool.indices) as u32 { return 0; }
         let object_type: u32 = infer_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, pool.indices[data].object, 0)?;
         if object_type == 0 { return 0; }
+        if typecheck::tuple_projection_host(&*tt:Read, object_type) != 0 {
+            typecheck::emit(diags, types::error_code(5826), pool.indices[data].span)?;
+            return 0;
+        }
         let idx_expr: u32 = pool.indices[data].index;
         var idx_expected: u32 = 0;
         if typecheck_shape::integer_shape(pool, refs, shape, idx_expr, false) { idx_expected = typecheck_shape::slice_bound_expected(shape, tt, pool, idx_expr)?; }
@@ -671,6 +722,7 @@ function infer_expr_inner(shape: &typecheck_shape::BodyInferenceBudget:ReadWrite
         let index_value: u32 = infer_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, idx_expr, idx_expected)?;
         return typecheck_ops::check_index_host(shape, tt, diags, pool, data, object_type, idx_expr, index_value)?;
     }
+    if kind == 33 { return infer_tuple_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, data, span, expected)?; }
     if kind == 26 { return infer_array_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, data, span, expected)?; }
     if kind == 27 { return infer_slice_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, data)?; }
     if kind == 28 { return infer_cast_expr(shape, expr_types, tt, funcs, defs, fields, enums, refs, diags, pool, ret_type, data)?; }

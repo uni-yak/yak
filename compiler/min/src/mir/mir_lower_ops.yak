@@ -240,6 +240,12 @@ export function resolve_member_offset(build: &mir_builder::Builder:ReadWrite, po
     if object_entry.kind == 5 || object_entry.kind == 6 {
         if writing { mir_builder::reject(build, 2, build.span); return MemberOffset { field: 0, offset: 0, ok: false }; }
         offset = mir::array_field_offset(object_entry.kind, field) as u64;
+    } elseif object_entry.kind == 15 {
+        if !pool.members[data].has_tuple_index || pool.members[data].tuple_index != field {
+            reject_unbound_field(build, diags, pool.members[data].span)?;
+            return MemberOffset { field: 0, offset: 0, ok: false };
+        }
+        offset = layout::tuple_byte_offset_from_table(&build.layouts:Read, &tc.types:Read, base_type, field);
     } elseif object_entry.kind == 3 {
         let ordered: bool = build.imported_fields_ordered;
         offset = imported_field_offset(&build.imported_fields:Read, object_entry.dep, object_entry.export_id, field + 1, ordered);

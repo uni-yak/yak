@@ -12,6 +12,7 @@ const SCAN_UNION: u8 = 8;
 const SCAN_TEXT: u8 = 16;
 
 const SCAN_LOOP: u8 = 32;
+const SCAN_TUPLE: u8 = 64;
 
 export struct Token {
     kind: u8,
@@ -255,6 +256,25 @@ function integer_suffix(src: &[u8], pos: u32, end: u32): u8 {
     }
     return 255;
 }
+// 位置下标只接受十进制数字；非十进制、带后缀或超界拼写用记号 18 留给解析诊断。
+function scan_tuple_index(src: &[u8], start: u32, file: u16, r: &LexResult:ReadWrite): u32!AllocError {
+    let n: u32 = @len(src) as u32;
+    var pos: u32 = start;
+    var value: u64 = 0;
+    var valid: bool = true;
+    while pos < n && ident_cont(src[pos]) {
+        if valid {
+            let d: u64 = digit_value(src[pos]);
+            if d >= 10 || value > (4294967294u64 - d) / 10u64 { valid = false; }
+            else { value = value * 10u64 + d; }
+        }
+        pos = pos + 1u32;
+    }
+    if valid { emit(r, file, start, pos, 2, value, 0)?; }
+    else { emit(r, file, start, pos, 18, 0, 0)?; }
+    return pos;
+}
+
 function scan_integer(src: &[u8], start: u32, file: u16, r: &LexResult:ReadWrite): u32!AllocError {
     let n: u32 = @len(src) as u32;
     var pos: u32 = start;
@@ -697,7 +717,12 @@ function scan_source(src: &[u8], file: u16, token_limit: u32, name_limit: u32, i
         }
         elseif ident_start(b) { pos = scan_name(src, pos, 0, file, &r:ReadWrite, name_limit, &work:ReadWrite, profile)?; }
         elseif b == 35 || b == 64 { pos = scan_name(src, pos, b, file, &r:ReadWrite, name_limit, &work:ReadWrite, profile)?; }
-        elseif digit(b) { pos = scan_integer(src, pos, file, &r:ReadWrite)?; }
+        elseif digit(b) {
+            let token_count: u64 = @len(r.tokens);
+            if (profile & SCAN_TUPLE) != 0 && token_count > 0 && r.tokens[token_count - 1].kind == 7 && r.tokens[token_count - 1].payload == 23 {
+                pos = scan_tuple_index(src, pos, file, &r:ReadWrite)?;
+            } else { pos = scan_integer(src, pos, file, &r:ReadWrite)?; }
+        }
         elseif b == 34 || b == 39 { pos = scan_literal(src, pos, file, &r:ReadWrite, false)?; }
         else { pos = scan_operator(src, pos, file, &r:ReadWrite, (profile & SCAN_CLOSED_RANGES) != 0, (profile & SCAN_OPTION) != 0)?; }
     }
@@ -756,6 +781,11 @@ export function lex_scan_text(src: &[u8], file: u16): LexResult!AllocError {
 // 仅由 full 的首批候选入口开启闭区间和 loop。
 export function lex_scan_full_sugar(src: &[u8], file: u16): LexResult!AllocError {
     return scan_source(src, file, 0, 0, 0, true, SCAN_CLOSED_RANGES | SCAN_LOOP)?;
+}
+
+// 仅由显式元组入口开启位置下标扫描，不影响原有数字与闭区间规则。
+export function lex_scan_full_sugar_tuple(src: &[u8], file: u16): LexResult!AllocError {
+    return scan_source(src, file, 0, 0, 0, true, SCAN_CLOSED_RANGES | SCAN_LOOP | SCAN_TUPLE)?;
 }
 
 // 插值片段无需补写文件末尾换行。记号、错误与嵌套模板范围始终指向原文件。

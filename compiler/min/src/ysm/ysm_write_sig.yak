@@ -76,6 +76,7 @@ export function set_u32(buf: &u8[]:ReadWrite, offset: u32, value: u32): void {
 // type_sigs 节累加器：同一类型或同一函数签名只登记一次，登记顺序即首次引用顺序。
 export struct SigCtx {
     sink: iface::ByteSink,
+    wrote_tuple: bool,
     type_keys: u32[],
     type_offs: u32[],
     ref_keys: u64[],
@@ -85,7 +86,7 @@ export struct SigCtx {
 }
 export function sigctx_new(): SigCtx {
     return SigCtx {
-        sink: iface::ByteSink { bytes: [] },
+        sink: iface::ByteSink { bytes: [] }, wrote_tuple: false,
         type_keys: [], type_offs: [], ref_keys: [], ref_offs: [], def_keys: [], def_offs: [],
     };
 }
@@ -224,6 +225,17 @@ function type_encodable(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read
     if entry.kind == 7 || entry.kind == 6 || entry.kind == 4 || entry.kind == 5 || entry.kind == 10 {
         return type_encodable(module, facts, entry.elem, depth + 1);
     }
+    if entry.kind == 15 {
+        let total: u32 = @len(module.types.members) as u32;
+        if entry.members_count < 2 || entry.members_count > 65536 || entry.members_start > total || entry.members_count > total - entry.members_start { return E_Y4; }
+        var ordinal: u32 = 0;
+        while ordinal < entry.members_count {
+            let inner: u16 = type_encodable(module, facts, module.types.members[entry.members_start + ordinal], depth + 1);
+            if inner != 0 { return inner; }
+            ordinal = ordinal + 1;
+        }
+        return 0;
+    }
     if entry.kind == 8 {
         let total: u32 = @len(module.types.members) as u32;
         if entry.members_count > 65535 || entry.members_start > total || entry.members_count > total - entry.members_start { return E_Y4; }
@@ -255,7 +267,7 @@ function type_encodable(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read
 }
 // 审计专用 TypeSig 编码：与 .iface 的 0x01–0x0C 字节同构，
 // 仅在不导出本地名义时使用 0x0E，在非直接依赖名义时使用 0x0F。
-function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, type_id: u32, sink: &iface::ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, depth: u32): void!AllocError {
+function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, type_id: u32, sink: &iface::ByteSink:ReadWrite, wrote_tuple: &bool:ReadWrite, diags: &diag::DiagBuffer:ReadWrite, depth: u32): void!AllocError {
     if depth > 64 { ysm::emit_code(diags, types::error_code(E_Y4))?; return; }
     if type_id == 0 || type_id > @len(module.types.entries) as u32 { ysm::emit_code(diags, types::error_code(E_Y4))?; return; }
     let entry: typecheck::TypeEntry = module.types.entries[type_id - 1];
@@ -314,24 +326,38 @@ function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Rea
     if entry.kind == 4 {
         put_u8(sink, 7)?;
         put_u8(sink, entry.cap)?;
-        encode_type_ysm(module, facts, entry.elem, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.elem, sink, wrote_tuple, diags, depth + 1)?;
         return;
     }
     if entry.kind == 5 {
         put_u8(sink, 8)?;
         put_u8(sink, entry.cap)?;
-        encode_type_ysm(module, facts, entry.elem, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.elem, sink, wrote_tuple, diags, depth + 1)?;
         return;
     }
     if entry.kind == 6 {
         put_u8(sink, 6)?;
-        encode_type_ysm(module, facts, entry.elem, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.elem, sink, wrote_tuple, diags, depth + 1)?;
         return;
     }
     if entry.kind == 7 {
         put_u8(sink, 5)?;
         put_u64(sink, entry.length)?;
-        encode_type_ysm(module, facts, entry.elem, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.elem, sink, wrote_tuple, diags, depth + 1)?;
+        return;
+    }
+    if entry.kind == 15 {
+        let total: u32 = @len(module.types.members) as u32;
+        if entry.members_count < 2 || entry.members_count > 65536 || entry.members_start > total || entry.members_count > total - entry.members_start { ysm::emit_code(diags, types::error_code(E_Y4))?; return; }
+        put_u8(sink, 16)?;
+        *wrote_tuple = true;
+        put_u32(sink, entry.members_count)?;
+        var ordinal: u32 = 0;
+        while ordinal < entry.members_count {
+            encode_type_ysm(module, facts, module.types.members[entry.members_start + ordinal], sink, wrote_tuple, diags, depth + 1)?;
+            if diags.has_error { return; }
+            ordinal = ordinal + 1;
+        }
         return;
     }
     if entry.kind == 8 {
@@ -341,15 +367,15 @@ function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Rea
         put_u16(sink, entry.members_count as u16)?;
         var i: u32 = 0;
         while i < entry.members_count {
-            encode_type_ysm(module, facts, module.types.members[entry.members_start + i], sink, diags, depth + 1)?;
+            encode_type_ysm(module, facts, module.types.members[entry.members_start + i], sink, wrote_tuple, diags, depth + 1)?;
             i = i + 1;
         }
-        encode_type_ysm(module, facts, entry.elem, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.elem, sink, wrote_tuple, diags, depth + 1)?;
         return;
     }
     if entry.kind == 9 {
         put_u8(sink, 10)?;
-        encode_type_ysm(module, facts, entry.success, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.success, sink, wrote_tuple, diags, depth + 1)?;
         let errorset: u32 = entry.elem;
         if errorset == 0 || errorset > @len(module.types.entries) as u32 { ysm::emit_code(diags, types::error_code(E_Y4))?; return; }
         let set: typecheck::TypeEntry = module.types.entries[errorset - 1];
@@ -358,14 +384,14 @@ function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Rea
         put_u32(sink, set.members_count)?;
         var j: u32 = 0;
         while j < set.members_count {
-            encode_type_ysm(module, facts, module.types.members[set.members_start + j], sink, diags, depth + 1)?;
+            encode_type_ysm(module, facts, module.types.members[set.members_start + j], sink, wrote_tuple, diags, depth + 1)?;
             j = j + 1;
         }
         return;
     }
     if entry.kind == 10 {
         put_u8(sink, 11)?;
-        encode_type_ysm(module, facts, entry.elem, sink, diags, depth + 1)?;
+        encode_type_ysm(module, facts, entry.elem, sink, wrote_tuple, diags, depth + 1)?;
         return;
     }
     if entry.kind == 11 {
@@ -375,7 +401,7 @@ function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Rea
         put_u32(sink, entry.members_count)?;
         var k: u32 = 0;
         while k < entry.members_count {
-            encode_type_ysm(module, facts, module.types.members[entry.members_start + k], sink, diags, depth + 1)?;
+            encode_type_ysm(module, facts, module.types.members[entry.members_start + k], sink, wrote_tuple, diags, depth + 1)?;
             k = k + 1;
         }
         return;
@@ -384,7 +410,7 @@ function encode_type_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Rea
     return;
 }
 // 返回 def 的函数签名在 type_sigs 节中的偏移。
-function encode_function_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, def: u32, sink: &iface::ByteSink:ReadWrite, diags: &diag::DiagBuffer:ReadWrite): void!AllocError {
+function encode_function_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, def: u32, sink: &iface::ByteSink:ReadWrite, wrote_tuple: &bool:ReadWrite, diags: &diag::DiagBuffer:ReadWrite): void!AllocError {
     var index: u32 = 0;
     while index < @len(module.signatures.items) as u32 {
         if module.signatures.items[index].def == def { break; }
@@ -406,10 +432,10 @@ function encode_function_ysm(module: &mir::MirModule:Read, facts: &ysm::YsmFacts
     put_u16(sink, @len(sig.params) as u16)?;
     i = 0;
     while i < @len(sig.params) as u32 {
-        encode_type_ysm(module, facts, sig.params[i], sink, diags, 1)?;
+        encode_type_ysm(module, facts, sig.params[i], sink, wrote_tuple, diags, 1)?;
         i = i + 1;
     }
-    encode_type_ysm(module, facts, sig.ret, sink, diags, 1)?;
+    encode_type_ysm(module, facts, sig.ret, sink, wrote_tuple, diags, 1)?;
     return;
 }
 // 返回 type_id 在 type_sigs 节中的偏移；无法编码的类型按 Y-4 拒绝。
@@ -429,7 +455,7 @@ export function sig_type(ctx: &SigCtx:ReadWrite, module: &mir::MirModule:Read, f
         i = i + 1;
     }
     var piece: iface::ByteSink = iface::ByteSink { bytes: [] };
-    encode_type_ysm(module, facts, type_id, &piece:ReadWrite, diags, 0)?;
+    encode_type_ysm(module, facts, type_id, &piece:ReadWrite, &ctx.wrote_tuple:ReadWrite, diags, 0)?;
     if diags.has_error { return 0; }
     let offset: u32 = sig_append(ctx, &piece:Read)?;
     @push(ctx.type_keys, type_id)?;
@@ -449,7 +475,7 @@ export function sig_projection(ctx: &SigCtx:ReadWrite, module: &mir::MirModule:R
     var piece: iface::ByteSink = iface::ByteSink { bytes: [] };
     put_u8(&piece:ReadWrite, 7)?;
     put_u8(&piece:ReadWrite, cap)?;
-    encode_type_ysm(module, facts, referent, &piece:ReadWrite, diags, 0)?;
+    encode_type_ysm(module, facts, referent, &piece:ReadWrite, &ctx.wrote_tuple:ReadWrite, diags, 0)?;
     if diags.has_error { return 0; }
     let offset: u32 = sig_append(ctx, &piece:Read)?;
     @push(ctx.ref_keys, key)?;
@@ -464,7 +490,7 @@ export function sig_function(ctx: &SigCtx:ReadWrite, module: &mir::MirModule:Rea
         i = i + 1;
     }
     var piece: iface::ByteSink = iface::ByteSink { bytes: [] };
-    encode_function_ysm(module, facts, def, &piece:ReadWrite, diags)?;
+    encode_function_ysm(module, facts, def, &piece:ReadWrite, &ctx.wrote_tuple:ReadWrite, diags)?;
     if diags.has_error { return 0; }
     let offset: u32 = sig_append(ctx, &piece:Read)?;
     @push(ctx.def_keys, def)?;
@@ -472,29 +498,30 @@ export function sig_function(ctx: &SigCtx:ReadWrite, module: &mir::MirModule:Rea
     return offset;
 }
 
-// 某类型树是否含需要 format 6 的节点：私有本地名义或非直接依赖名义。
-function type_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, type_id: u32, depth: u32): bool {
+// 检查实际引用的类型树；元组要求 format 7，其他扩展至少要求 format 6。
+function type_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, type_id: u32, depth: u32, tuple_only: bool): bool {
     if depth > 64 || type_id == 0 || type_id > @len(module.types.entries) as u32 { return false; }
     let entry: typecheck::TypeEntry = module.types.entries[type_id - 1];
+    if entry.kind == 15 { return tuple_only; }
     if entry.kind == 2 {
-        return iface::export_id_of(&facts.exports:Read, entry.def) == 0 && ysm_local_nominal_kind(module, entry.def) != 0;
+        return !tuple_only && iface::export_id_of(&facts.exports:Read, entry.def) == 0 && ysm_local_nominal_kind(module, entry.def) != 0;
     }
-    if entry.kind == 3 { return entry.dep as u32 > ysm_direct_count(facts); }
+    if entry.kind == 3 { return !tuple_only && entry.dep as u32 > ysm_direct_count(facts); }
     if entry.kind == 4 || entry.kind == 5 || entry.kind == 6 || entry.kind == 7 || entry.kind == 10 {
-        return type_needs_extended(module, facts, entry.elem, depth + 1);
+        return type_needs_extended(module, facts, entry.elem, depth + 1, tuple_only);
     }
     if entry.kind == 8 {
         let total: u32 = @len(module.types.members) as u32;
         if entry.members_start > total || entry.members_count > total - entry.members_start { return false; }
         var i: u32 = 0;
         while i < entry.members_count {
-            if type_needs_extended(module, facts, module.types.members[entry.members_start + i], depth + 1) { return true; }
+            if type_needs_extended(module, facts, module.types.members[entry.members_start + i], depth + 1, tuple_only) { return true; }
             i = i + 1;
         }
-        return type_needs_extended(module, facts, entry.elem, depth + 1);
+        return type_needs_extended(module, facts, entry.elem, depth + 1, tuple_only);
     }
     if entry.kind == 9 {
-        if type_needs_extended(module, facts, entry.success, depth + 1) { return true; }
+        if type_needs_extended(module, facts, entry.success, depth + 1, tuple_only) { return true; }
         let errorset: u32 = entry.elem;
         if errorset == 0 || errorset > @len(module.types.entries) as u32 { return false; }
         let set: typecheck::TypeEntry = module.types.entries[errorset - 1];
@@ -502,7 +529,7 @@ function type_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts
         if set.kind != 11 || set.members_start > total || set.members_count > total - set.members_start { return false; }
         var j: u32 = 0;
         while j < set.members_count {
-            if type_needs_extended(module, facts, module.types.members[set.members_start + j], depth + 1) { return true; }
+            if type_needs_extended(module, facts, module.types.members[set.members_start + j], depth + 1, tuple_only) { return true; }
             j = j + 1;
         }
         return false;
@@ -512,7 +539,7 @@ function type_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts
         if entry.members_start > total || entry.members_count > total - entry.members_start { return false; }
         var k: u32 = 0;
         while k < entry.members_count {
-            if type_needs_extended(module, facts, module.types.members[entry.members_start + k], depth + 1) { return true; }
+            if type_needs_extended(module, facts, module.types.members[entry.members_start + k], depth + 1, tuple_only) { return true; }
             k = k + 1;
         }
     }
@@ -520,7 +547,7 @@ function type_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts
 }
 // 模块是否必须使用 format 6：实际被签名/局部/静态/指令引用的类型含扩展节点，或存在非零 drop 守卫。
 // 预扫描保证同一模块内所有 115 指令使用同一种带守卫字节形态。
-export function module_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read): bool {
+export function module_needs_extended(module: &mir::MirModule:Read, facts: &ysm::YsmFacts:Read, tuple_only: bool): bool {
     var fi: u32 = 0;
     while fi < @len(module.functions) as u32 {
         let f: &mir::MirFunction:Read = &module.functions[fi]:Read;
@@ -529,33 +556,33 @@ export function module_needs_extended(module: &mir::MirModule:Read, facts: &ysm:
             let sig: &typecheck::FuncSig:Read = &module.signatures.items[sig_index - 1]:Read;
             var pi: u32 = 0;
             while pi < @len(sig.params) as u32 {
-                if type_needs_extended(module, facts, sig.params[pi], 0) { return true; }
+                if type_needs_extended(module, facts, sig.params[pi], 0, tuple_only) { return true; }
                 pi = pi + 1;
             }
-            if type_needs_extended(module, facts, sig.ret, 0) { return true; }
+            if type_needs_extended(module, facts, sig.ret, 0, tuple_only) { return true; }
         }
         var li: u32 = 0;
         while li < @len(f.locals) as u32 {
-            if type_needs_extended(module, facts, f.locals[li].value_type_id, 0) { return true; }
+            if type_needs_extended(module, facts, f.locals[li].value_type_id, 0, tuple_only) { return true; }
             li = li + 1;
         }
         var ii: u32 = 0;
         while ii < @len(f.insts) as u32 {
-            if f.insts[ii].op == 115 && f.insts[ii].c != 0 { return true; }
-            if type_needs_extended(module, facts, f.insts[ii].value_type_id, 0) { return true; }
+            if !tuple_only && f.insts[ii].op == 115 && f.insts[ii].c != 0 { return true; }
+            if type_needs_extended(module, facts, f.insts[ii].value_type_id, 0, tuple_only) { return true; }
             ii = ii + 1;
         }
         fi = fi + 1;
     }
     var si: u32 = 0;
     while si < @len(facts.statics) as u32 {
-        if type_needs_extended(module, facts, facts.statics[si].type_sig, 0) { return true; }
+        if type_needs_extended(module, facts, facts.statics[si].type_sig, 0, tuple_only) { return true; }
         si = si + 1;
     }
     // MIR 自身静态池也会写入 type_sigs；未扫描会让仅由静态池引用的私有名义类型漏升版本。
     var mi: u32 = 0;
     while mi < @len(module.statics) as u32 {
-        if type_needs_extended(module, facts, module.statics[mi].value_type_id, 0) { return true; }
+        if type_needs_extended(module, facts, module.statics[mi].value_type_id, 0, tuple_only) { return true; }
         mi = mi + 1;
     }
     return false;

@@ -123,7 +123,7 @@ export struct SlotPlan { slots: u32[], widths: u8[], by_ptr: bool[], sret: u32 }
 export function table_object_size(table: &layout::LayoutTable:Read, types: &typecheck::TypeTable:Read, id: u32): u64 {
     if id == 0 || id > @len(types.entries) as u32 || id > @len(table.items) as u32 { return 0; }
     let kind: u8 = types.entries[id - 1].kind;
-    if kind != 2 && kind != 3 && kind != 6 && kind != 7 && kind != 9 && kind != 10 && kind != 11 { return 0; }
+    if kind != 2 && kind != 3 && kind != 6 && kind != 7 && kind != 9 && kind != 10 && kind != 11 && kind != 15 { return 0; }
     if !table.items[id - 1].known { return 0; }
     return table.items[id - 1].size;
 }
@@ -164,7 +164,7 @@ export function plan_target_slots(func: &mir::MirFunction:Read, module: &mir::Mi
             used = used + 16;
         } else {
             var bytes: u64 = 0;
-            if (kind == 2 || kind == 3 || kind == 6 || kind == 7 || kind == 9 || kind == 10 || kind == 11) && id <= layout_count {
+            if (kind == 2 || kind == 3 || kind == 6 || kind == 7 || kind == 9 || kind == 10 || kind == 11 || kind == 15) && id <= layout_count {
                 if table.items[id - 1].known { bytes = table.items[id - 1].size; }
             }
             if bytes > 8 {

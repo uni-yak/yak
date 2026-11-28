@@ -903,6 +903,45 @@ export function is_owning_projection(pool: &ast::AstPool:Read, checked: &typeche
     return expr_is_owning(checked, copy_order, expr);
 }
 
+// 显式移动不可穿过非 Copy 元组，即使投影结果本身可以复制。
+export function crosses_owning_tuple(pool: &ast::AstPool:Read, checked: &typecheck::TypeCheckResult:Read, copy_order: u8, expr: u32): bool {
+    var current: u32 = expr;
+    while current < @len(pool.exprs) as u32 {
+        let kind: u8 = pool.exprs[current].kind;
+        let data: u32 = pool.exprs[current].data as u32;
+        var parent: u32 = current;
+        if kind == 23 && data < @len(pool.members) as u32 {
+            parent = pool.members[data].object;
+            if pool.members[data].has_tuple_index && parent < @len(checked.expr_types.items) as u32 {
+                let host: u32 = typecheck::tuple_projection_host(&checked.types:Read, checked.expr_types.items[parent]);
+                if host != 0 && !is_copy_type_ordered(checked, host, copy_order) { return true; }
+            }
+        } elseif kind == 24 && data < @len(pool.indices) as u32 { parent = pool.indices[data].object; }
+        elseif kind == 27 && data < @len(pool.slices) as u32 { parent = pool.slices[data].object; }
+        if parent >= current { break; }
+        current = parent;
+    }
+    return false;
+}
+
+// 元组位置投影采用专门诊断；其余 owning 投影仍受原有规则约束。
+export function projection_move_code(pool: &ast::AstPool:Read, expr: u32): types::ErrorCode {
+    var current: u32 = expr;
+    while current < @len(pool.exprs) as u32 {
+        let kind: u8 = pool.exprs[current].kind;
+        let data: u32 = pool.exprs[current].data as u32;
+        var parent: u32 = current;
+        if kind == 23 && data < @len(pool.members) as u32 {
+            if pool.members[data].has_tuple_index { return types::error_code(5827); }
+            parent = pool.members[data].object;
+        } elseif kind == 24 && data < @len(pool.indices) as u32 { parent = pool.indices[data].object; }
+        elseif kind == 27 && data < @len(pool.slices) as u32 { parent = pool.slices[data].object; }
+        if parent >= current { break; }
+        current = parent;
+    }
+    return types::error_code(6205);
+}
+
 // 判定绑定是否为 owning：按声明类型分类，未知时保守视为非 owning。
 export function def_is_owning(checked: &typecheck::TypeCheckResult:Read, copy_order: u8, def: u32): bool {
     let type_id: u32 = def_type_of(checked, def);
@@ -950,12 +989,15 @@ function merge_state(left: u8, right: u8): u8 {
     return PLACE_LIVE;
 }
 
+// 标记跳转边上已退出作用域、因而不参与普通位置合流的条目。
+export function exclude_place_from_merge(places: &PlaceTable:ReadWrite, index: u32): void { places.items[index].state = PLACE_UNSET; }
+
 // 快照保留入口顺序；普通位置按三值规则合流，out 槽位仍由 merge_slots 单独处理。
 export function merge_place_states(target: &PlaceTable:ReadWrite, source: &PlaceTable:Read, work: &OwnerWorkBudget:ReadWrite): void {
     if !charge_place_merge(work, @len(target.items)) { return; }
     var i: u32 = 0;
     while i < @len(target.items) as u32 {
-        if !target.items[i].is_out {
+        if !target.items[i].is_out && source.items[i].state != PLACE_UNSET {
             // 首个有效前驱直接继承；否则按三值规则合并（owner.md 6.1）。
             if target.items[i].state == PLACE_UNSET { target.items[i].state = source.items[i].state; }
             else { target.items[i].state = merge_state(target.items[i].state, source.items[i].state); }

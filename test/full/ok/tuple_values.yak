@@ -1,0 +1,52 @@
+// expected_exit: 0
+// expected_stdout: 1234
+// expected_stdout: tuple-values
+// expected_stdout:
+// spec: spec/lang/type/tuple.md
+foreign write(data: &[u8]): void;
+
+function tick(marker: &[u8], value: u64): u64 {
+    write(marker);
+    return value;
+}
+
+// 两种参数与返回大小，以及声明顺序下的字段间和尾部填充。
+function narrow(pair: (u8, u16, u8)): (u8, u16, u8) {
+    return (pair.0 + 1u8, pair.1 + 1u16, pair.2);
+}
+
+function wide(pair: (u8, (u64, u16), u8)): (u8, (u64, u16), u8) {
+    return (pair.0, (pair.1.0 + 4294967296u64, pair.1.1), pair.2);
+}
+
+function read(view: &(u8, (u64, u16), u8):Read): u64 {
+    return view.1.0 + (view.1.1 as u64);
+}
+
+function change(view: &(u8, (u64, u16), u8):ReadWrite): void {
+    view.1.1 = 300u16;
+    view.2 = 99u8;
+    return;
+}
+
+function main(): void {
+    // 各个元素求值时输出自己的位置标记，嵌套元组也必须从左到右。
+    var value: (u8, (u64, u16), u8) = wide((tick("1", 1u64) as u8,
+        (tick("2", 12u64), tick("3", 123u64) as u16),
+        tick("4\n", 210u64) as u8,));
+    @assert(value.0 == 1u8 && value.1.0 == 4294967308u64 && value.1.1 == 123u16 && value.2 == 210u8);
+    @assert(read(&value:Read) == 4294967431u64);
+
+    // 借用写入不得修改按逐元素复制得到的旧值。
+    let previous: (u8, (u64, u16), u8) = @copy(value);
+    change(&value:ReadWrite);
+    @assert(read(&value:Read) == 4294967608u64 && value.2 == 99u8);
+    @assert(previous.1.1 == 123u16 && previous.2 == 210u8);
+
+    // 同型位置保持独立；第二个数组元素验证带填充元组的步长。
+    let rows: [(u8, u16, u8); 2] = [narrow((2u8, 300u16, 4u8)), narrow((5u8, 600u16, 7u8))];
+    @assert(rows[0].0 == 3u8 && rows[0].1 == 301u16 && rows[0].2 == 4u8);
+    @assert(rows[1].0 == 6u8 && rows[1].1 == 601u16 && rows[1].2 == 7u8);
+    write("tuple-values\n");
+    return;
+}

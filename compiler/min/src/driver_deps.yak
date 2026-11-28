@@ -19,6 +19,10 @@ export struct Dependencies { candidates: iface::LoadedInterface[], order: u32[],
 function empty_dependencies(): Dependencies {
     return Dependencies { candidates: [], order: [], assembly: iface_load::DependencyAssembly { valid: false, targets: [], deps: resolve_refs::DependencySet { ifaces: [] } } };
 }
+function load_dependency(bytes: &[u8], profile: u32, tuple_syntax: bool, diags: &diag::DiagBuffer:ReadWrite): iface::LoadedInterface!AllocError {
+    if tuple_syntax { return iface_load::load_candidate_interface(bytes, profile, diags)?; }
+    return iface_load::load_target_interface(bytes, profile, diags)?;
+}
 export function load(args: &[u8]:Read, argc: u32, first: u32, pool: &ast::AstPool:Read, names: &lex::NameTable:Read, diags: &diag::DiagBuffer:ReadWrite, jsonl_mode: bool, profile: u32): Dependencies!AllocError {
     // 前序接口是候选；只有 import 指向的模块参与本单元的 DependencyId 分配。
     var arg_index: u32 = first;
@@ -27,7 +31,7 @@ export function load(args: &[u8]:Read, argc: u32, first: u32, pool: &ast::AstPoo
     while arg_index < argc {
         let iface_name: u8[] = host_args::get(args, arg_index)?;
         let iface_bytes: u8[] = host::input_bytes(&iface_name[0..@len(iface_name)]:Read)?;
-        let loaded: iface::LoadedInterface = iface_load::load_target_interface(&iface_bytes[0..@len(iface_bytes)]:Read, profile, diags)?;
+        let loaded: iface::LoadedInterface = load_dependency(&iface_bytes[0..@len(iface_bytes)]:Read, profile, pool.tuple_syntax, diags)?;
         if diag::diagbuf_has_error(diags) { break; }
         let direct: bool = resolve_refs::imports_module(pool, names, &loaded.module_name[0..@len(loaded.module_name)]:Read);
         if direct {

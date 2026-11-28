@@ -23,7 +23,7 @@ export struct IfaceStructField { struct_export: u32, name_hash: u64, name_off: u
 export struct IfaceDependency { module: u8[], digest: u8[] }
 // sigs 保存该单元 type_signatures 节的原始字节；导出记录里的 sig_off/sig_len 指向这里。
 // digest 为空表示接口没有身份表（手工构造），依赖名义类型因此不可映射。
-export struct Iface { module: u8[], names: u8[], sigs: u8[], exports: IfaceExport[], enum_members: IfaceEnumMember[], struct_fields: IfaceStructField[], digest: u8[], dependencies: IfaceDependency[], privates: IfacePrivate[] }
+export struct Iface { module: u8[], names: u8[], sigs: u8[], exports: IfaceExport[], enum_members: IfaceEnumMember[], struct_fields: IfaceStructField[], digest: u8[], dependencies: IfaceDependency[], privates: IfacePrivate[], tuple_sigs: bool }
 export struct DependencySet { ifaces: Iface[] }
 
 // 已解析引用 ResolvedRef 的 kind：0=定义(DefId)，1=内置(BuiltinId)，2=导入引用(ImportRef: dep,export)，
@@ -38,7 +38,7 @@ export struct ResolvedRef { node_kind: u8, node: u32, kind: u8, x: u32, y: u32, 
 export struct BridgeRecord { import_def: u32, name: u32, dependency: u16, export_id: u32, kind: u8, flags: u8 }
 export struct VariantBridge { dependency: u16, enum_export: u32, name: u32, variant: u32 }
 // 导入签名类型槽的 kind：0=void，1=内置标量，2=本地名义，3=依赖名义，
-// 4=类型参数下标，5=定长数组，6=动态数组，7=引用，8=切片，9=可失败，10=函数引用，11=可空。
+// 4=类型参数下标，5=定长数组，6=动态数组，7=引用，8=切片，9=可失败，10=函数引用，11=可空，12=元组。
 // 依赖名义的 a 为消费方类型表中的接口编号、b 为导出编号；加载期保留导出方编号。
 export struct ImportType { kind: u8, a: u32, b: u32, c: u64 }
 export struct FunctionTemplate { valid: bool, arity: u16, dep: u16, param_count: u16, ret_slot: u32, types: ImportType[] }
@@ -69,7 +69,7 @@ export struct EnumName { kind: u8, dep: u16, id: u32, name: u32 }
 export struct RefTable { items: ResolvedRef[], imports: ImportSignature[], variants: ImportVariant[], fields: ImportField[], structs: ImportStruct[], enums: ImportEnum[], expr_index: u32[], type_index: u32[], pattern_index: u32[], enum_names: EnumName[], pending_names: u32, contextual_enum_labels: bool }
 // 依赖名义类型的解码作用域：dependency_count 是当前接口的依赖条目数；
 // source 非零时是导出方在消费方依赖表中的编号；为零时只校验范围。
-export struct ImportScope { source: u32, dependency_count: u32 }
+export struct ImportScope { source: u32, dependency_count: u32, tuple_sigs: bool }
 export struct BridgeTable { items: BridgeRecord[], variants: VariantBridge[] }
 export struct ImportMap { defs: u32[], data: u32[] }
 // 服务身份只在名字解析阶段建立；零表示未登记或签名不匹配。
@@ -181,7 +181,7 @@ export function iface_new(module: &[u8]): Iface!AllocError {
     var bytes: u8[] = [];
     append_bytes(&bytes:ReadWrite, module)?;
     // 手工接口没有摘要与依赖身份，依赖名义类型在消费方无法映射。
-    return Iface { module: bytes, names: [], sigs: [], exports: [], enum_members: [], struct_fields: [], digest: [], dependencies: [], privates: [] };
+    return Iface { module: bytes, names: [], sigs: [], exports: [], enum_members: [], struct_fields: [], digest: [], dependencies: [], privates: [], tuple_sigs: false };
 }
 export function iface_add_export(iface: &Iface:ReadWrite, name: &[u8], kind: u8): u32!AllocError {
     let off: u32 = @len(iface.names) as u32;
@@ -227,7 +227,7 @@ export function iface_export_kind(target: &Iface:Read, export_id: u32): u8 {
 }
 // ── 导入签名解码 ──
 // 签名池字节作为参数传递，避免视图进入存储位置；泛型作用域覆盖整个签名。
-struct SigCursor { pos: u32, failed: bool, arity: u16 }
+struct SigCursor { pos: u32, failed: bool, arity: u16, tuple_seen: bool }
 function sig_u8(bytes: &[u8]:Read, cursor: &SigCursor:ReadWrite): u8 {
     if cursor.failed || cursor.pos >= @len(bytes) as u32 { cursor.failed = true; return 0; }
     let value: u8 = bytes[cursor.pos];
@@ -326,7 +326,7 @@ function decode_import_type(bytes: &[u8]:Read, cursor: &SigCursor:ReadWrite, slo
     }
     if tag == 4 {
         let index: u16 = sig_u16(bytes, cursor);
-        if cursor.failed || index >= cursor.arity || position == 6 { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; cursor.failed = true; return 0; }
+        if cursor.failed || index >= cursor.arity || position == 6 || position == 8 { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; cursor.failed = true; return 0; }
         return import_type_push(slots, 4, index as u32, 0, 0)?;
     }
     if tag == 5 || tag == 6 {
@@ -337,7 +337,7 @@ function decode_import_type(bytes: &[u8]:Read, cursor: &SigCursor:ReadWrite, slo
             if cursor.failed || length == 0 { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; cursor.failed = true; return 0; }
         }
         var element: u8 = 0;
-        if position == 7 { element = 7; }
+        if position == 7 || position == 8 { element = position; }
         let elem: u32 = decode_import_type(bytes, cursor, slots, diags, element, depth + 1, scope, local)?;
         if cursor.failed { return 0; }
         return import_type_push(slots, tag, elem, 0, length)?;
@@ -354,9 +354,9 @@ function decode_import_type(bytes: &[u8]:Read, cursor: &SigCursor:ReadWrite, slo
     }
     if tag == 8 {
         if position != 2 { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; cursor.failed = true; return 0; }
-        // 切片视图：u8 能力 + 元素类型。
+        // 切片视图只有 Read / ReadWrite。
         let cap: u8 = sig_u8(bytes, cursor);
-        if cursor.failed || cap > 2 { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; cursor.failed = true; return 0; }
+        if cursor.failed || cap > 1 { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; cursor.failed = true; return 0; }
         let elem: u32 = decode_import_type(bytes, cursor, slots, diags, 0, depth + 1, scope, local)?;
         if cursor.failed { return 0; }
         return import_type_push(slots, 8, cap as u32, elem, 0)?;
@@ -406,7 +406,40 @@ function decode_import_type(bytes: &[u8]:Read, cursor: &SigCursor:ReadWrite, slo
         }
         return import_type_push(slots, 9, success, first, count as u64)?;
     }
+    if tag == 16 {
+        if !scope.tuple_sigs || position == 6 || cursor.arity != 0 {
+            emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?;
+            cursor.failed = true;
+            return 0;
+        }
+        let count: u32 = sig_u32(bytes, cursor);
+        if cursor.failed || count < 2 || count > 65536 || count > @len(bytes) as u32 - cursor.pos {
+            emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?;
+            cursor.failed = true;
+            return 0;
+        }
+        // 根槽按位置连续，复用子槽索引，不按拼写合并名义元素。
+        let first: u32 = @len(*slots) as u32;
+        var i: u32 = 0;
+        while i < count { import_type_push(slots, 0, 0, 0, 0)?; i = i + 1; }
+        i = 0;
+        while i < count {
+            let root: u32 = decode_import_type(bytes, cursor, slots, diags, 8, depth + 1, scope, local)?;
+            if cursor.failed { return 0; }
+            let value: ImportType = (*slots)[root];
+            (*slots)[first + i] = value;
+            i = i + 1;
+        }
+        cursor.tuple_seen = true;
+        return import_type_push(slots, 12, first, count, 0)?;
+    }
     if tag == 11 {
+        // 元组候选尚未合入可空载荷的生命周期契约。
+        if position == 8 {
+            emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?;
+            cursor.failed = true;
+            return 0;
+        }
         // 仅返回位或顶层引用所指的最外层可空类型可包含失败载体。
         var element: u8 = 0;
         if position == 1 || position == 3 { element = 4; }
@@ -605,9 +638,13 @@ export function valid_function_signature(bytes: &[u8]:Read, exports: &[IfaceExpo
 }
 // 加载期没有消费方依赖集合，只能校验导出方的依赖编号范围。
 export function valid_interface_function_signature(bytes: &[u8]:Read, exports: &[IfaceExport]:Read, names: &[u8]:Read, diags: &diag::DiagBuffer:ReadWrite, dependency_count: u32): bool!AllocError {
-    let scope: ImportScope = ImportScope { source: 0, dependency_count: dependency_count };
+    var seen: bool = false;
+    return valid_interface_function_signature_for(bytes, exports, names, diags, dependency_count, false, &seen:ReadWrite)?;
+}
+export function valid_interface_function_signature_for(bytes: &[u8]:Read, exports: &[IfaceExport]:Read, names: &[u8]:Read, diags: &diag::DiagBuffer:ReadWrite, dependency_count: u32, tuple_sigs: bool, seen: &bool:ReadWrite): bool!AllocError {
+    let scope: ImportScope = ImportScope { source: 0, dependency_count: dependency_count, tuple_sigs: tuple_sigs };
     let local: DependencySet = DependencySet { ifaces: [] };
-    var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0 };
+    var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0, tuple_seen: false };
     let arity: u16 = sig_u16(bytes, &cursor:ReadWrite);
     cursor.arity = arity;
     let count: u16 = sig_u16(bytes, &cursor:ReadWrite);
@@ -622,6 +659,7 @@ export function valid_interface_function_signature(bytes: &[u8]:Read, exports: &
     decode_import_type(bytes, &cursor:ReadWrite, &slots:ReadWrite, diags, 1, 1, &scope:Read, &local:Read)?;
     if cursor.failed { return false; }
     if cursor.pos != @len(bytes) as u32 || !valid_import_slots_for(&slots[0..@len(slots)]:Read, exports, names, &local:Read, 0)? { emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?; return false; }
+    if cursor.tuple_seen { *seen = true; }
     return true;
 }
 export struct MemberSignature { slots: ImportType[], root: u32, valid: bool }
@@ -634,7 +672,7 @@ struct FunctionShape { valid: bool, arity: u16, param_count: u16, ret_slot: u32 
 
 function read_function_template(sigs: &[u8]:Read, scope: &ImportScope:Read, deps: &DependencySet:Read, generics: bool, slots: &ImportType[]:ReadWrite, diags: &diag::DiagBuffer:ReadWrite): FunctionShape!AllocError {
     let invalid: FunctionShape = FunctionShape { valid: false, arity: 0, param_count: 0, ret_slot: 0 };
-    var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0 };
+    var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0, tuple_seen: false };
     let arity: u16 = sig_u16(sigs, &cursor:ReadWrite);
     cursor.arity = arity;
     let param_count: u16 = sig_u16(sigs, &cursor:ReadWrite);
@@ -684,7 +722,7 @@ export function read_generic_signature(sigs: &[u8]:Read, deps: &DependencySet:Re
         }
         count = @len(deps.ifaces[(dep as u32) - 1].dependencies) as u32;
     }
-    let scope: ImportScope = ImportScope { source: dep as u32, dependency_count: count };
+    let scope: ImportScope = ImportScope { source: dep as u32, dependency_count: count, tuple_sigs: false };
     var slots: ImportType[] = [];
     let sig: FunctionShape = read_function_template(sigs, &scope:Read, deps, true, &slots:ReadWrite, diags)?;
     if !sig.valid { return invalid_function_template(); }
@@ -696,15 +734,20 @@ export function decode_member_signature(bytes: &[u8]:Read, exports: &[IfaceExpor
     return decode_interface_member_signature(bytes, exports, &bytes[0..0]:Read, diags, 0)?;
 }
 export function decode_interface_member_signature(bytes: &[u8]:Read, exports: &[IfaceExport]:Read, names: &[u8]:Read, diags: &diag::DiagBuffer:ReadWrite, dependency_count: u32): MemberSignature!AllocError {
-    let scope: ImportScope = ImportScope { source: 0, dependency_count: dependency_count };
+    var seen: bool = false;
+    return decode_interface_member_signature_for(bytes, exports, names, diags, dependency_count, false, &seen:ReadWrite)?;
+}
+export function decode_interface_member_signature_for(bytes: &[u8]:Read, exports: &[IfaceExport]:Read, names: &[u8]:Read, diags: &diag::DiagBuffer:ReadWrite, dependency_count: u32, tuple_sigs: bool, seen: &bool:ReadWrite): MemberSignature!AllocError {
+    let scope: ImportScope = ImportScope { source: 0, dependency_count: dependency_count, tuple_sigs: tuple_sigs };
     let local: DependencySet = DependencySet { ifaces: [] };
-    var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0 };
+    var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0, tuple_seen: false };
     var slots: ImportType[] = [];
     let root: u32 = decode_import_type(bytes, &cursor:ReadWrite, &slots:ReadWrite, diags, 7, 1, &scope:Read, &local:Read)?;
     if !cursor.failed && (cursor.pos != @len(bytes) as u32 || !valid_import_slots_for(&slots[0..@len(slots)]:Read, exports, names, &local:Read, 0)?) {
         emit(diags, types::error_code(7012), types::Span { file: 0, offset: 0, length: 0 })?;
         cursor.failed = true;
     }
+    if !cursor.failed && cursor.tuple_seen { *seen = true; }
     return MemberSignature { slots: slots, root: root, valid: !cursor.failed };
 }
 export function valid_member_signature(bytes: &[u8]:Read, exports: &[IfaceExport]:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
@@ -730,7 +773,7 @@ export function load_import_signatures(refs: &RefTable:ReadWrite, deps: &Depende
         let visible: bool = dep < direct_count;
         if visible && !selected[dep] { dep = dep + 1; continue; }
         // 消费方解码：按该接口自身的依赖身份，把导出方编号换成当前单元的依赖编号。
-        let scope: ImportScope = ImportScope { source: dep + 1, dependency_count: @len(deps.ifaces[dep].dependencies) as u32 };
+        let scope: ImportScope = ImportScope { source: dep + 1, dependency_count: @len(deps.ifaces[dep].dependencies) as u32, tuple_sigs: deps.ifaces[dep].tuple_sigs };
         var i: u32 = 0;
         while i < @len(deps.ifaces[dep].exports) as u32 {
             let record: IfaceExport = deps.ifaces[dep].exports[i];
@@ -773,7 +816,7 @@ export function load_import_signatures(refs: &RefTable:ReadWrite, deps: &Depende
                         valid = false;
                     } else {
                         let bytes: &[u8]:Read = &deps.ifaces[dep].sigs[member.sig_off..member.sig_off + member.sig_len]:Read;
-                        var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0 };
+                        var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0, tuple_seen: false };
                         root = decode_import_type(bytes, &cursor:ReadWrite, &slots:ReadWrite, diags, 7, 1, &scope:Read, deps)?;
                         if cursor.failed { valid = false; }
                         elseif cursor.pos != member.sig_len || !valid_import_slots_for(&slots[0..@len(slots)]:Read, &deps.ifaces[dep].exports[0..@len(deps.ifaces[dep].exports)]:Read, &deps.ifaces[dep].names[0..@len(deps.ifaces[dep].names)]:Read, deps, dep + 1)? {
@@ -807,7 +850,7 @@ export function load_import_signatures(refs: &RefTable:ReadWrite, deps: &Depende
                     i = i + 1; continue;
                 }
                 let bytes: &[u8]:Read = &deps.ifaces[dep].sigs[field.sig_off..field.sig_off + field.sig_len]:Read;
-                var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0 };
+                var cursor: SigCursor = SigCursor { pos: 0, failed: false, arity: 0, tuple_seen: false };
                 var slots: ImportType[] = [];
                 let root: u32 = decode_import_type(bytes, &cursor:ReadWrite, &slots:ReadWrite, diags, 7, 1, &scope:Read, deps)?;
                 if cursor.failed { i = i + 1; continue; }

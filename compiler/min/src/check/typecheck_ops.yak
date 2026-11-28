@@ -21,9 +21,10 @@ const TK_FN_REF: u8 = 8;
 const TK_FALLIBLE: u8 = 9;
 const TK_NULLABLE: u8 = 10;
 const TK_ERROR_SET: u8 = 11;
+const TK_TUPLE: u8 = 15;
 
 export function incompatible_array(kind: u8): bool {
-    return kind == TK_VOID || kind == TK_BUILTIN || kind == TK_LOCAL || kind == TK_IMPORTED || kind == TK_REF || kind == TK_SLICE || kind == TK_FN_REF || kind == TK_ERROR_SET;
+    return kind == TK_VOID || kind == TK_BUILTIN || kind == TK_LOCAL || kind == TK_IMPORTED || kind == TK_REF || kind == TK_SLICE || kind == TK_FN_REF || kind == TK_ERROR_SET || kind == TK_TUPLE;
 }
 
 // 裸名字仍以普通的缺名诊断兜底；只有期望枚举的名义身份和标签名都相同才改判。
@@ -157,7 +158,7 @@ export function check_compare_result(shape: &typecheck_shape::BodyInferenceBudge
         let entry: typecheck::TypeEntry = tt.entries[left - 1];
         let has_fields: bool = entry.kind == TK_LOCAL && typecheck_shape::equality_has_fields(fields, entry.def, shape);
         if shape.stop != 0u8 { return 0; }
-        if entry.kind == TK_REF || entry.kind == TK_SLICE || entry.kind == TK_FIXED_ARRAY || entry.kind == TK_DYN_ARRAY || has_fields || type_import::imported_struct(refs, entry) { typecheck::emit(diags, types::error_code(5001), span)?; }
+        if entry.kind == TK_REF || entry.kind == TK_SLICE || entry.kind == TK_FIXED_ARRAY || entry.kind == TK_DYN_ARRAY || entry.kind == TK_TUPLE || has_fields || type_import::imported_struct(refs, entry) { typecheck::emit(diags, types::error_code(5001), span)?; }
         else {
             let uncomparable: bool = (entry.kind == TK_LOCAL && typecheck_shape::enum_uncomparable_payload(tt, enums, fields, refs, entry.def, shape)?) || type_import::imported_uncomparable_payload(refs, entry)?;
             if shape.stop != 0u8 { return 0; }
@@ -244,7 +245,7 @@ export function resolve_member_host(shape: &typecheck_shape::BodyInferenceBudget
             }
             elseif entry.kind == TK_IMPORTED { field = type_import::import_field(refs, entry.dep, entry.export_id, name); }
             if shape.stop != 0u8 { return 0; }
-            if field != 0 {
+            if field != 0 || (entry.kind == TK_TUPLE && member.has_tuple_index) {
                 typecheck::emit(diags, types::error_code(6010), pool.exprs[pool.members[data].object].span)?;
                 return 0;
             }
@@ -255,6 +256,14 @@ export function resolve_member_host(shape: &typecheck_shape::BodyInferenceBudget
     let host_entry: typecheck::TypeEntry = tt.entries[host - 1];
     while @len(expr_types.members) as u32 <= data { @push(expr_types.members, 0)?; }
     expr_types.members[data] = 0;
+    if host_entry.kind == TK_TUPLE || member.has_tuple_index {
+        var value: u32 = 0;
+        if member.has_tuple_index { value = typecheck::tuple_element(&*tt:Read, host, member.tuple_index); }
+        if value == 0 { typecheck::emit(diags, types::error_code(5826), member.span)?; return 0; }
+        // 成员侧表使用一基编号，零仍表示未解析。
+        expr_types.members[data] = member.tuple_index + 1;
+        return projection_type(tt, diags, member, value)?;
+    }
     if host_entry.kind == TK_LOCAL {
         let selected: typecheck_shape::FieldSelection = typecheck_shape::projection_field(shape, fields, host_entry.def, pool.members[data].name);
         expr_types.members[data] = selected.ordinal;

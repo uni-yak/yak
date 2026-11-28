@@ -8,6 +8,7 @@ import resolve;
 import resolve_refs;
 import owner_write;
 import owner_state;
+import copy_facts;
 
 const KIND_REF: u8 = 4;
 const KIND_SLICE: u8 = 5;
@@ -16,6 +17,7 @@ const KIND_FIXED_ARRAY: u8 = 7;
 const KIND_FN_REF: u8 = 8;
 const KIND_FALLIBLE: u8 = 9;
 const KIND_NULLABLE: u8 = 10;
+const KIND_TUPLE: u8 = 15;
 const PLACE_LIVE: u8 = 0;
 const PLACE_MOVED: u8 = 1;
 const PLACE_DROPPED: u8 = 2;
@@ -36,7 +38,7 @@ export function check_value_ownership(pool: &ast::AstPool:Read, refs: &resolve_r
     let root: u32 = owner_state::indexed_place_root(pool, refs, work, expr);
     if owner_state::is_owning_projection(pool, checked, borrows.copy_order, expr) {
         // 值位置需要转移 owning 投影，属于部分移动（owner.md 2.5 / OW-10）。
-        owner_state::emit(diags, types::error_code(6205), pool.exprs[expr].span)?;
+        owner_state::emit(diags, owner_state::projection_move_code(pool, expr), pool.exprs[expr].span)?;
         check_expr_ownership(pool, refs, checked, tables, places, borrows, history, diags, returns, work, expr, scope)?;
     } elseif (kind == 0 || kind == 25) && root != 0 && owner_state::expr_is_owning(checked, borrows.copy_order, expr) {
         owner_state::consume_place(places, borrows, diags, work, root, PLACE_MOVED, pool.exprs[expr].span)?;
@@ -193,12 +195,19 @@ function check_call_value_arg(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         return;
     }
     var consumed: bool = false;
-    if info.primitive == BUILTIN_COPY && owner_state::expr_is_owning(checked, borrows.copy_order, arg.value) { owner_state::emit(diags, types::error_code(6202), arg.span)?; }
+    if info.primitive == BUILTIN_COPY && owner_state::expr_is_owning(checked, borrows.copy_order, arg.value) {
+        var code: u16 = 6202;
+        if checked.types.entries[checked.expr_types.items[arg.value] - 1].kind == KIND_TUPLE { code = 5827; }
+        owner_state::emit(diags, types::error_code(code), arg.span)?;
+    }
     if info.primitive == BUILTIN_CLONE && arg.value < @len(checked.expr_types.items) as u32 {
         let id: u32 = checked.expr_types.items[arg.value];
         if id != 0 && id <= @len(checked.types.entries) as u32 {
             let type_kind: u8 = checked.types.entries[id - 1].kind;
-            if owner_state::is_copy_type_ordered(checked, id, borrows.copy_order) || type_kind == KIND_FALLIBLE || type_kind == KIND_NULLABLE { owner_state::emit(diags, types::error_code(6203), arg.span)?; }
+            if owner_state::is_copy_type_ordered(checked, id, borrows.copy_order) || type_kind == KIND_FALLIBLE || type_kind == KIND_NULLABLE ||
+                (type_kind == KIND_TUPLE && !copy_facts::tuple_clone_allowed(checked, id, borrows.copy_order)?) {
+                owner_state::emit(diags, types::error_code(6203), arg.span)?;
+            }
         }
     }
     if access_ref && arg.kind == 2 {
@@ -206,9 +215,10 @@ function check_call_value_arg(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         owner_state::emit(diags, types::error_code(6204), arg.span)?;
     } elseif info.primitive == BUILTIN_MOVE || arg.kind == 2 {
         let kind: u8 = pool.exprs[arg.value].kind;
-        if owner_state::is_owning_projection(pool, checked, borrows.copy_order, arg.value) {
+        if owner_state::is_owning_projection(pool, checked, borrows.copy_order, arg.value) ||
+            owner_state::crosses_owning_tuple(pool, checked, borrows.copy_order, arg.value) {
             // @move 作用于 owning 聚合的投影属于部分移动（owner.md 2.5 / OW-10）。
-            owner_state::emit(diags, types::error_code(6205), arg.span)?;
+            owner_state::emit(diags, owner_state::projection_move_code(pool, arg.value), arg.span)?;
         } elseif kind == 0 || kind == 25 {
             let id: u32 = checked.expr_types.items[arg.value];
             let absent: bool = root == 0 || owner_state::place_index(places, work, root) == 0;
@@ -248,8 +258,9 @@ function check_call_value_arg(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         } elseif root != 0 && owner_state::place_index(places, work, root) != 0 && (pool.exprs[arg.value].kind == 0 || pool.exprs[arg.value].kind == 25) { owner_state::consume_place(places, borrows, diags, work, root, PLACE_DROPPED, arg.span)?; consumed = true; }
     } elseif info.primitive == 0 {
         // 非 Copy 按值形参必须显式移动；只读引用仍递归检查实参的求值。
-        if info.enum_ctor && owner_state::is_owning_projection(pool, checked, borrows.copy_order, arg.value) {
-            owner_state::emit(diags, types::error_code(6205), arg.span)?;
+        let move_code: types::ErrorCode = owner_state::projection_move_code(pool, arg.value);
+        if !access_ref && (info.enum_ctor || move_code.raw == 5827) && owner_state::is_owning_projection(pool, checked, borrows.copy_order, arg.value) {
+            owner_state::emit(diags, move_code, arg.span)?;
             return;
         }
         if !access_ref && arg.kind == 0 &&
@@ -265,7 +276,7 @@ function check_call_value_arg(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         // @push 追加非 Copy owning 元素必须显式 @move，且禁止从聚合投影部分移动。
         let val_kind: u8 = pool.exprs[arg.value].kind;
         if owner_state::is_owning_projection(pool, checked, borrows.copy_order, arg.value) {
-            owner_state::emit(diags, types::error_code(6205), arg.span)?;
+            owner_state::emit(diags, owner_state::projection_move_code(pool, arg.value), arg.span)?;
         } elseif (val_kind == 0 || val_kind == 25) && root != 0 && owner_state::expr_is_owning(checked, borrows.copy_order, arg.value) {
             owner_state::emit(diags, types::error_code(6201), arg.span)?;
             owner_state::consume_place(places, borrows, diags, work, root, PLACE_MOVED, arg.span)?;
@@ -561,6 +572,16 @@ function check_expr_context(pool: &ast::AstPool:Read, refs: &resolve_refs::RefTa
     }
     if kind == 24 && data < @len(pool.indices) as u32 {
         check_index_expr(pool, refs, checked, tables, places, borrows, history, diags, returns, work, data, span, scope, read_reborrow)?;
+        return;
+    }
+    if kind == 33 && data < @len(pool.tuple_exprs) as u32 {
+        // 元素与结构体构造一样，从左至右依次转移完整值。
+        var i: u32 = 0;
+        while i < @len(pool.tuple_exprs[data].elements) as u32 {
+            check_value_ownership(pool, refs, checked, tables, places, borrows, history, diags, returns, work, pool.tuple_exprs[data].elements[i], scope)?;
+            if owner_state::owner_work_stopped(work) { return; }
+            i = i + 1;
+        }
         return;
     }
     if kind == 23 || kind == 26 || kind == 28 || kind == 30 {

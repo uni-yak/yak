@@ -18,6 +18,7 @@ const TK_NULLABLE: u8 = 10;
 const TK_PLAIN_UNION: u8 = 12;
 const TK_TEXT: u8 = 13;
 const TK_TEXT_VIEW: u8 = 14;
+const TK_TUPLE: u8 = 15;
 const TK_ERROR_SET: u8 = 11;
 const BUILTIN_ALLOC_ERROR: u16 = 4108;
 
@@ -192,6 +193,8 @@ function layout_of(type_table: &typecheck::TypeTable:Read, fields: &typecheck::F
             info = tagged_union(diags, tag_size, payload_align, payload_size)?;
             if !known { info.known = false; }
         }
+    } elseif kind == TK_TUPLE {
+        info = layout_tuple(type_table, fields, enums, imported, imported_enums, diags, table, type_id, work)?;
     } elseif kind == TK_LOCAL {
         let def: u32 = type_table.entries[type_id - 1].def;
         let enum_index: u32 = enum_find_limited(enums, work, def);
@@ -364,6 +367,13 @@ function value_depth(tt: &typecheck::TypeTable:Read, fields: &typecheck::FieldTa
             deepest = max_depth(deepest, value_depth(tt, fields, enums, marks, work, tt.members[entry.members_start + at], next));
             at = at + 1u32;
         }
+    } elseif entry.kind == TK_TUPLE && entry.members_count <= 65536u32 {
+        var at: u32 = 0;
+        while at < entry.members_count && deepest <= next && !work.exhausted {
+            if !charge_value_graph(work, 1u32) { break; }
+            deepest = max_depth(deepest, value_depth(tt, fields, enums, marks, work, typecheck::tuple_element(tt, id, at), next));
+            at = at + 1u32;
+        }
     } elseif entry.kind == TK_LOCAL {
         let ei: u32 = enum_find_limited(enums, work, entry.def);
         if work.exhausted { return 0u32; }
@@ -460,6 +470,39 @@ function layout_struct(type_table: &typecheck::TypeTable:Read, fields: &typechec
     info.known = known;
     return info;
 }
+// 元组按结构成员表的声明序计算偏移；不经过名义类型或字段表。
+function layout_tuple(type_table: &typecheck::TypeTable:Read, fields: &typecheck::FieldTable:Read, enums: &typecheck::EnumTable:Read, imported: &ImportedLayoutTable:Read, imported_enums: &typecheck::ImportedEnumTable:Read, diags: &diag::DiagBuffer:ReadWrite, table: &LayoutTable:ReadWrite, id: u32, work: &ValueGraphBudget:ReadWrite): LayoutInfo!AllocError {
+    let count: u32 = type_table.entries[id - 1].members_count;
+    if count < 2 { emit(diags, LAYOUT_LY_2)?; return empty_layout(); }
+    if count > 65536 { emit(diags, LAYOUT_LY_10)?; return empty_layout(); }
+    var offset: u64 = 0;
+    var alignment: u8 = 1;
+    var i: u32 = 0;
+    while i < count {
+        if !charge_value_graph(work, 1u32) { return empty_layout(); }
+        let member: u32 = typecheck::tuple_element(type_table, id, i);
+        let item: LayoutInfo = layout_of(type_table, fields, enums, imported, imported_enums, diags, table, member, work)?;
+        if !item.known || work.exhausted { return empty_layout(); }
+        if item.size == 0 { emit(diags, LAYOUT_LY_4)?; return empty_layout(); }
+        let next: u64 = aggregate_member_offset(offset, item);
+        if next == 18446744073709551615u64 { emit(diags, LAYOUT_LY_1)?; return empty_layout(); }
+        offset = next + item.size;
+        alignment = types::max_align(alignment, item.align);
+        i = i + 1;
+    }
+    if types::alignment_overflows(offset, alignment) { emit(diags, LAYOUT_LY_1)?; return empty_layout(); }
+    return LayoutInfo { value_type_id: id, size: types::align_up(offset, alignment), align: alignment, tag_size: 0, payload_off: 0, known: true, is_void: false };
+}
+
+// 返回当前成员的对齐偏移，同时检查成员末端是否仍可表示。
+function aggregate_member_offset(offset: u64, item: LayoutInfo): u64 {
+    let none: u64 = 18446744073709551615u64;
+    if types::alignment_overflows(offset, item.align) { return none; }
+    let aligned: u64 = types::align_up(offset, item.align);
+    if types::add_overflows(aligned, item.size) { return none; }
+    return aligned;
+}
+
 function layout_enum(type_table: &typecheck::TypeTable:Read, fields: &typecheck::FieldTable:Read, enums: &typecheck::EnumTable:Read, imported: &ImportedLayoutTable:Read, imported_enums: &typecheck::ImportedEnumTable:Read, diags: &diag::DiagBuffer:ReadWrite, table: &LayoutTable:ReadWrite, index: u32, work: &ValueGraphBudget:ReadWrite): LayoutInfo!AllocError {
     let count: u32 = @len(enums.items[index - 1].payloads) as u32;
     if count == 0 { emit(diags, LAYOUT_LY_2)?; return empty_layout(); }
@@ -848,12 +891,40 @@ export function field_byte_offset_from_table(table: &LayoutTable:Read, fields: &
             if id == 0 || id > @len(table.items) as u32 { return none; }
             let field: LayoutInfo = table.items[id - 1];
             if !field.known || field.size == 0 { return none; }
-            offset = types::align_up(offset, field.align);
-            if types::add_overflows(offset, field.size) { return none; }
+            offset = aggregate_member_offset(offset, field);
+            if offset == 18446744073709551615u64 { return none; }
             if seen == index { return offset; }
             offset = offset + field.size;
             seen = seen + 1;
         }
+        i = i + 1;
+    }
+    return none;
+}
+
+// 由前一成员末端定位下一成员；仅返回 MIR 可编码的偏移。
+export function encodable_member_offset(table: &LayoutTable:Read, member: u32, end: u64): u64 {
+    let none: u64 = 4294967295u64;
+    if member == 0 || member > @len(table.items) as u32 { return none; }
+    let item: LayoutInfo = table.items[member - 1];
+    if !item.known || item.size == 0 { return none; }
+    let offset: u64 = aggregate_member_offset(end, item);
+    if offset >= none { return none; }
+    return offset;
+}
+
+// 元组投影复用整表布局；非法序号、未证明布局或不可编码偏移返回与字段相同的哨兵。
+export function tuple_byte_offset_from_table(table: &LayoutTable:Read, types: &typecheck::TypeTable:Read, id: u32, ordinal: u32): u64 {
+    let none: u64 = 4294967295u64;
+    if id == 0 || id > @len(table.items) as u32 || !table.items[id - 1].known { return none; }
+    if typecheck::tuple_element(types, id, ordinal) == 0 || ordinal > 65535u32 { return none; }
+    var offset: u64 = 0;
+    var i: u32 = 0;
+    while i <= ordinal {
+        let member: u32 = typecheck::tuple_element(types, id, i);
+        offset = encodable_member_offset(table, member, offset);
+        if offset == none || i == ordinal { return offset; }
+        offset = offset + table.items[member - 1].size;
         i = i + 1;
     }
     return none;

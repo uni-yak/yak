@@ -25,12 +25,12 @@ function emit_parse(diags: &diag::DiagBuffer:ReadWrite, errors: &[parse_core::Pa
 }
 
 export function parse_input(source: &[u8], module_name: &[u8], jsonl_mode: bool, diags: &diag::DiagBuffer:ReadWrite): driver_front::ParsedUnit!AllocError {
-    var lexed: lex::LexResult = lex::lex_scan_full_sugar(source, 0)?;
+    var lexed: lex::LexResult = lex::lex_scan_full_sugar_tuple(source, 0)?;
     emit_lex(diags, &lexed.diagnostics[0..@len(lexed.diagnostics)]:Read)?;
     if @len(lexed.diagnostics) > 0 {
         driver_front::fail(diags, jsonl_mode, module_name)?;
     }
-    var parsed: parse::ParseResult = parse::parse_lexed_sugar(&lexed:Read, 0)?;
+    var parsed: parse::ParseResult = parse::parse_lexed_sugar_tuple(&lexed:Read, 0)?;
     emit_parse(diags, &parsed.diagnostics[0..@len(parsed.diagnostics)]:Read)?;
     if @len(parsed.diagnostics) > 0 {
         driver_front::fail(diags, jsonl_mode, module_name)?;

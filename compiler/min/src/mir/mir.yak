@@ -2,6 +2,7 @@
 import types;
 import typecheck;
 import layout;
+import diag;
 
 const NONE: u32 = 4294967295u32;
 
@@ -239,7 +240,7 @@ export function out_payload_supported(types: &typecheck::TypeTable:Read, id: u32
     if !valid_type(types, id) { return false; }
     let entry: typecheck::TypeEntry = types.entries[id - 1];
     if is_scalar(types, id) || (entry.kind == 1 && entry.builtin == 4108) { return true; }
-    return entry.kind == 2 || entry.kind == 3 || entry.kind == 6 || entry.kind == 7;
+    return entry.kind == 2 || entry.kind == 3 || entry.kind == 6 || entry.kind == 7 || entry.kind == 15;
 }
 
 function out_plain_return(types: &typecheck::TypeTable:Read, id: u32): bool {
@@ -328,6 +329,11 @@ export function projection_pointee_indexed(module: &MirModule:Read, layouts: &la
         if offset != 0 && offset == inst.c && is_pointer(&module.types:Read, inst.value_type_id) { return inst.value_type_id; }
         return 0;
     }
+    if entry.kind == 15 {
+        let offset: u64 = layout::tuple_byte_offset_from_table(layouts, &module.types:Read, base, field);
+        if offset >= 4294967295u64 || offset != inst.c as u64 { return 0; }
+        return typecheck::tuple_element(&module.types:Read, base, field);
+    }
     var i: u32 = 0;
     if entry.kind == 2 && entry.def != 0 {
         let offset: u64 = layout::field_byte_offset_from_table(layouts, &module.fields:Read, entry.def, field);
@@ -369,6 +375,11 @@ export function projection_pointee(module: &MirModule:Read, base: u32, inst: Mir
         let offset: u32 = array_field_offset(entry.kind, field);
         if offset != 0 && offset == inst.c && is_pointer(&module.types:Read, inst.value_type_id) { return inst.value_type_id; }
         return 0;
+    }
+    if entry.kind == 15 {
+        var scratch: diag::DiagBuffer = diag::diagbuf_new();
+        let layouts: layout::LayoutTable = layout::layout_table_with_imports(&module.types:Read, &module.fields:Read, &module.enums:Read, &module.imported_layouts:Read, &module.imported_enums:Read, &scratch:ReadWrite)?;
+        return projection_pointee_with_layout(module, &layouts:Read, base, inst);
     }
     var i: u32 = 0;
     if entry.kind == 2 && entry.def != 0 {
@@ -502,6 +513,16 @@ function storage_shape_ordered(tt: &typecheck::TypeTable:Read, fields: &typechec
                 if child == 0 { return 0; }
                 if child == 2 { shape = 2; }
             }
+            i = i + 1;
+        }
+        return shape;
+    }
+    if e.kind == 15 {
+        if e.members_count < 2 || e.members_count > 65536 { return 0; }
+        while i < e.members_count {
+            let child: u8 = storage_shape_ordered(tt, fields, enums, imported, imported_enums, typecheck::tuple_element(tt, id, i), depth + 1, ordered_fields);
+            if child == 0 { return 0; }
+            if child == 2 { shape = 2; }
             i = i + 1;
         }
         return shape;

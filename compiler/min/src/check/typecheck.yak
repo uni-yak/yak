@@ -18,6 +18,7 @@ const BUILTIN_I64: u16 = 4104;
 const BUILTIN_BOOL: u16 = 4105;
 const BUILTIN_CHAR: u16 = 4106;
 const BUILTIN_VOID: u16 = 4107;
+const BUILTIN_ALLOC_ERROR: u16 = 4108;
 
 // TypeEntry.kind 固定值。
 const TK_VOID: u8 = 0;
@@ -36,6 +37,7 @@ const TK_ERROR_SET: u8 = 11;
 const TK_PLAIN_UNION: u8 = 12;
 const TK_TEXT: u8 = 13;
 const TK_TEXT_VIEW: u8 = 14;
+const TK_TUPLE: u8 = 15;
 
 export struct TypeEntry {
     kind: u8,
@@ -390,7 +392,7 @@ function union_key(tt: &TypeTable:Read, bytes: &buf::ByteBuf:ReadWrite, id: u32,
                 element == TK_FALLIBLE || element == TK_ERROR_SET { return false; }
         }
         return union_key(tt, bytes, entry.elem, depth + 1, work)?;
-    } elseif kind == TK_FN_REF || kind == TK_PLAIN_UNION || kind == TK_FALLIBLE {
+    } elseif kind == TK_FN_REF || kind == TK_PLAIN_UNION || kind == TK_FALLIBLE || kind == TK_TUPLE {
         var members: TypeEntry = entry;
         if kind == TK_FN_REF {
             if entry.members_count > 65535 { return false; }
@@ -398,6 +400,10 @@ function union_key(tt: &TypeTable:Read, bytes: &buf::ByteBuf:ReadWrite, id: u32,
             buf::buf_push_u16(bytes, entry.members_count as u16)?;
         } elseif kind == TK_PLAIN_UNION {
             buf::buf_push_u8(bytes, 12)?;
+            buf::buf_push_u32(bytes, entry.members_count)?;
+        } elseif kind == TK_TUPLE {
+            if entry.members_count < 2 || entry.members_count > 65536 { return false; }
+            buf::buf_push_u8(bytes, 16)?;
             buf::buf_push_u32(bytes, entry.members_count)?;
         } else {
             if entry.elem == 0 || entry.elem > @len(tt.entries) as u32 { return false; }
@@ -564,6 +570,71 @@ function same_members_limited(tt: &TypeTable:ReadWrite, index: u32, members: &[u
     }
     return true;
 }
+// 成员类型须具有具体的可存储值；载体的分组不改变内部类型限制。
+function tuple_element_allowed_depth(tt: &TypeTable:Read, id: u32, depth: u32): bool {
+    if id == 0 || id > @len(tt.entries) as u32 || depth > resolve_refs::signature_depth_limit() { return false; }
+    let entry: TypeEntry = tt.entries[id - 1];
+    if entry.kind == TK_FIXED_ARRAY || entry.kind == TK_DYN_ARRAY || entry.kind == TK_NULLABLE {
+        return tuple_element_allowed_depth(tt, entry.elem, depth + 1);
+    }
+    return (entry.kind == TK_BUILTIN && entry.builtin != BUILTIN_ALLOC_ERROR) ||
+        entry.kind == TK_LOCAL || entry.kind == TK_IMPORTED || entry.kind == TK_FN_REF ||
+        entry.kind == TK_PLAIN_UNION || entry.kind == TK_TEXT || entry.kind == TK_TUPLE;
+}
+export function tuple_element_allowed(tt: &TypeTable:Read, id: u32): bool {
+    return tuple_element_allowed_depth(tt, id, 0);
+}
+
+export function tuple_projection_host(tt: &TypeTable:Read, id: u32): u32 {
+    if id == 0 || id > @len(tt.entries) as u32 { return 0; }
+    var host: u32 = id;
+    if tt.entries[host - 1].kind == TK_REF { host = tt.entries[host - 1].elem; }
+    if host == 0 || host > @len(tt.entries) as u32 || tt.entries[host - 1].kind != TK_TUPLE { return 0; }
+    return host;
+}
+
+export function tuple_element(tt: &TypeTable:Read, id: u32, ordinal: u32): u32 {
+    if id == 0 || id > @len(tt.entries) as u32 { return 0; }
+    let entry: TypeEntry = tt.entries[id - 1];
+    if entry.kind != TK_TUPLE || ordinal >= entry.members_count { return 0; }
+    let offset: u64 = entry.members_start as u64 + ordinal as u64;
+    if offset >= @len(tt.members) { return 0; }
+    return tt.members[offset];
+}
+
+export function intern_tuple(tt: &TypeTable:ReadWrite, members: &[u32]): u32!AllocError {
+    var work: InternBudget = intern_budget(0);
+    return intern_tuple_limited(tt, members, &work:ReadWrite)?;
+}
+export function intern_tuple_limited(tt: &TypeTable:ReadWrite, members: &[u32], work: &InternBudget:ReadWrite): u32!AllocError {
+    let length: u64 = @len(members);
+    // 与持久签名和聚合位置布局共享维度上限。
+    if length < 2 || length > 65536u64 { return 0; }
+    let count: u32 = length as u32;
+    if !charge_intern(work, count) { return 0; }
+    var i: u32 = 0;
+    while i < count {
+        if !tuple_element_allowed(&*tt:Read, members[i]) { return 0; }
+        i = i + 1;
+    }
+    // 源顺序和重复元素都属于类型身份，不对成员排序或去重。
+    i = 0;
+    while i < @len(tt.entries) as u32 {
+        if !charge_intern(work, 1) { return 0; }
+        if tt.entries[i].kind == TK_TUPLE && same_members_limited(tt, i, members, work) { return i + 1; }
+        if work.exhausted { return 0; }
+        i = i + 1;
+    }
+    if @len(tt.members) + length > 4294967295u64 || !charge_intern(work, count) { return 0; }
+    let start: u32 = @len(tt.members) as u32;
+    i = 0;
+    while i < count {
+        @push(tt.members, members[i])?;
+        i = i + 1;
+    }
+    return push_type(tt, TypeEntry { kind: TK_TUPLE, builtin: 0, def: 0, dep: 0, export_id: 0, elem: 0, cap: 0, length: 0, success: 0, members_start: start, members_count: count })?;
+}
+
 export function intern_error_set(tt: &TypeTable:ReadWrite, members: u32[]): u32!AllocError {
     var work: InternBudget = intern_budget(0);
     return intern_error_set_limited(tt, @move(members), &work:ReadWrite)?;
@@ -971,6 +1042,19 @@ export function resolve_type_ref_limited(tt: &TypeTable:ReadWrite, refs: &resolv
     if kind == 8 { return intern_nullable_limited(tt, resolve_type_ref_limited(tt, refs, pool, data, work)?, work)?; }
     if kind == 9 { return resolve_plain_union(tt, refs, pool, data, work)?; }
     if kind == 10 || kind == 11 { return intern_text_limited(tt, kind == 11, work)?; }
+    if kind == 12 && data < @len(pool.tuple_types) as u32 {
+        let count: u64 = @len(pool.tuple_types[data].elements);
+        if count < 2 || count > 65536 { return 0; }
+        var members: u32[] = [];
+        var i: u32 = 0;
+        while i < @len(pool.tuple_types[data].elements) as u32 {
+            let member: u32 = resolve_type_ref_limited(tt, refs, pool, pool.tuple_types[data].elements[i], work)?;
+            if member == 0 || work.exhausted { return 0; }
+            @push(members, member)?;
+            i = i + 1;
+        }
+        return intern_tuple_limited(tt, &members[0..@len(members)]:Read, work)?;
+    }
     return 0;
 }
 

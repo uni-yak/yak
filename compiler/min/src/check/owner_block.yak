@@ -47,7 +47,8 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         return;
     }
     if stmt.kind == 11 || stmt.kind == 12 {
-        owner_write::record_jump_drop(returns, checked, borrows.copy_order, tables, places, borrows, stmt.data, stmt_id, stmt.kind == 12)?;
+        owner_write::record_jump_drop(returns, checked, borrows.copy_order, tables, places, borrows, stmt.data, stmt_id, stmt.kind == 12, work)?;
+        if owner_state::owner_work_stopped(work) { return; }
         owner_write::record_slice_jump(borrows, tables, stmt.data, stmt.kind == 12, &control.slice_scopes:ReadWrite, work)?;
         if control.slice_scopes.exhausted || work.slice_jump_exhausted { return; }
         owner_write::record_slot_jump(borrows, tables, places, stmt.data, stmt.kind == 12, stmt.span, work)?;
@@ -68,6 +69,7 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         var m: u32 = 0;
         // 合流先置占位，由首个落尾前驱决定状态；仅真正参与合流的分支参与（owner.md 6.1）。
         while m < @len(merged.items) as u32 { merged.items[m].state = PLACE_UNSET; m = m + 1; }
+        var has_place_path: bool = false;
         var slot_first: bool = false;
         var slot_remaining: bool = borrows.slot_live;
         var branch: u32 = 0;
@@ -89,7 +91,10 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
             let body: u32 = pool.ifs[if_id].branches[branch].body;
             check_block_ownership(pool, refs, checked, tables, &path:ReadWrite, borrows, history, diags, returns, flow, control, work, body, scope)?;
             if control.replay_exhausted || control.slices.exhausted || control.slice_copies.exhausted || control.slice_scopes.exhausted || control.slice_assignments.exhausted || owner_state::owner_work_stopped(work) { return; }
-            if !owner_flow::returns_in(pool, flow, body) { owner_state::merge_place_states(&merged:ReadWrite, &path:Read, work); }
+            if !owner_flow::returns_in(pool, flow, body) {
+                owner_state::merge_place_states(&merged:ReadWrite, &path:Read, work);
+                has_place_path = true;
+            }
             if owner_state::owner_work_stopped(work) { return; }
             if borrows.slot_live {
                 owner_state::merge_slots(&merged:ReadWrite, &path:Read, diags, work, slot_first, pool.ifs[if_id].span)?;
@@ -106,7 +111,10 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         borrows.slot_live = slot_remaining;
         if else_body < @len(pool.blocks) as u32 { check_block_ownership(pool, refs, checked, tables, &remaining:ReadWrite, borrows, history, diags, returns, flow, control, work, else_body, scope)?; }
         if control.replay_exhausted || control.slices.exhausted || control.slice_copies.exhausted || control.slice_scopes.exhausted || control.slice_assignments.exhausted || owner_state::owner_work_stopped(work) { return; }
-        if else_body >= @len(pool.blocks) as u32 || !owner_flow::returns_in(pool, flow, else_body) { owner_state::merge_place_states(&merged:ReadWrite, &remaining:Read, work); }
+        if else_body >= @len(pool.blocks) as u32 || !owner_flow::returns_in(pool, flow, else_body) {
+            owner_state::merge_place_states(&merged:ReadWrite, &remaining:Read, work);
+            has_place_path = true;
+        }
         if owner_state::owner_work_stopped(work) { return; }
         if borrows.slot_live {
             owner_state::merge_slots(&merged:ReadWrite, &remaining:Read, diags, work, slot_first, pool.ifs[if_id].span)?;
@@ -120,8 +128,8 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         if !owner_state::charge_place_merge(work, @len(places.items)) { return; }
         var i: u32 = 0;
         while i < @len(places.items) as u32 {
-            // 所有前驱都离开函数时合流结果保持入口状态，不得写入占位值。
-            if merged.items[i].state != PLACE_UNSET { places.items[i].state = merged.items[i].state; }
+            // 所有前驱都返回时保留入口；跳转前驱均已退出的普通位置继续标为不可见。
+            if merged.items[i].state != PLACE_UNSET || (has_place_path && !places.items[i].is_out) { places.items[i].state = merged.items[i].state; }
             places.items[i].slot = merged.items[i].slot;
             i = i + 1;
         }
@@ -253,7 +261,7 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         let root: u32 = owner_state::indexed_place_root(pool, refs, work, value);
         let kind: u8 = pool.exprs[value].kind;
         if owner_state::is_owning_projection(pool, checked, borrows.copy_order, value) {
-            owner_state::emit(diags, types::error_code(6205), pool.exprs[value].span)?;
+            owner_state::emit(diags, owner_state::projection_move_code(pool, value), pool.exprs[value].span)?;
             return;
         }
         // 非 Copy 枚举在选择臂之前整体转移，Copy 值与临时表达式仍按普通读取处理。
@@ -274,6 +282,7 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         // 与 if 相同：占位后由首个落尾臂决定状态，未参与合流的臂不得共享结果（owner.md 6.1）。
         while i < @len(merged.items) as u32 { merged.items[i].state = PLACE_UNSET; i = i + 1; }
         let slot_incoming: bool = borrows.slot_live;
+        var has_place_path: bool = false;
         var slot_first: bool = false;
         var arm: u32 = 0;
         while arm < @len(pool.matches[match_id].arms) as u32 {
@@ -295,7 +304,10 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
             }
             check_block_ownership(pool, refs, checked, tables, &path:ReadWrite, borrows, history, diags, returns, flow, control, work, body, scope)?;
             if control.replay_exhausted || control.slices.exhausted || control.slice_copies.exhausted || control.slice_scopes.exhausted || control.slice_assignments.exhausted || owner_state::owner_work_stopped(work) { return; }
-            if !owner_flow::returns_in(pool, flow, body) { owner_state::merge_place_states(&merged:ReadWrite, &path:Read, work); }
+            if !owner_flow::returns_in(pool, flow, body) {
+                owner_state::merge_place_states(&merged:ReadWrite, &path:Read, work);
+                has_place_path = true;
+            }
             if owner_state::owner_work_stopped(work) { return; }
             if borrows.slot_live {
                 owner_state::merge_slots(&merged:ReadWrite, &path:Read, diags, work, slot_first, pool.matches[match_id].span)?;
@@ -311,8 +323,8 @@ function check_stmt_ownership(pool: &ast::AstPool:Read, refs: &resolve_refs::Ref
         if !owner_state::charge_place_merge(work, @len(places.items)) { return; }
         i = 0;
         while i < @len(places.items) as u32 {
-            // 全部臂都返回时保持入口状态；占位值不得外泄。
-            if merged.items[i].state != PLACE_UNSET { places.items[i].state = merged.items[i].state; }
+            // 所有前驱都返回时保留入口；跳转前驱均已退出的普通位置继续标为不可见。
+            if merged.items[i].state != PLACE_UNSET || (has_place_path && !places.items[i].is_out) { places.items[i].state = merged.items[i].state; }
             places.items[i].slot = merged.items[i].slot;
             i = i + 1;
         }

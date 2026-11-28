@@ -1,0 +1,19 @@
+// spec: spec/lang/type/tuple.md
+export struct Token { value: u64 }
+export struct Wrapped { value: (u8, u64, u8) }
+
+export function plain(): u8 {
+    return 7u8;
+}
+
+export function padded(value: (u8, u64, u8)): (u8, u64, u8) {
+    return (value.0 + 1u8, value.1, value.2 + 1u8);
+}
+
+export function token(): (Token, u8) {
+    return (Token { value: 4294967300u64 }, 5u8);
+}
+
+export function read(value: (Token, u8)): u64 {
+    return value.0.value + (value.1 as u64);
+}

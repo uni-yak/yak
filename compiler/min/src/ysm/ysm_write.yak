@@ -20,6 +20,8 @@ const YSM_VERSION: u16 = 4;
 const YSM_VERSION_TRAP_EDGES: u16 = 5;
 // 带扩展 TypeSig 与 drop 守卫的格式版本：模块含私有/传递名义或非零 drop 守卫时使用。
 const YSM_VERSION_TYPE_REFS: u16 = 6;
+// 仅隔离元组候选写出此审计版本。
+const YSM_VERSION_TUPLE: u16 = 7;
 const YSM_SECTION_SIZE: u32 = 16;
 const YSM_SECTION_COUNT: u16 = 7;
 const YSM_TABLE_OFFSET: u32 = 64;
@@ -412,6 +414,11 @@ function build_locals(sections: &MirSections:ReadWrite, module: &mir::MirModule:
                 if inst.op == 82 && base > 0 && base <= @len(module.types.entries) as u32 {
                     let entry: typecheck::TypeEntry = module.types.entries[base - 1];
                     let field: u32 = mir::projection_field(inst);
+                    // 元组没有名义字段表；嵌套投影可能是唯一的元组签名引用。
+                    if entry.kind == 15 && (base > @len(layouts.states) as u32 || layouts.states[base - 1] != 2) {
+                        *layouts = layout::layout_table_with_imports(&module.types:Read, &module.fields:Read, &module.enums:Read, &module.imported_layouts:Read, &module.imported_enums:Read, diags)?;
+                        if diags.has_error { return; }
+                    }
                     if entry.kind == 2 && entry.def != 0 && field <= 65535 {
                         let offset: u64 = layout::field_byte_offset_with_cache(&module.types:Read, &module.fields:Read, &module.enums:Read, &module.imported_layouts:Read, &module.imported_enums:Read, layouts, entry.def, field)?;
                         if offset >= 4294967295u64 || offset != inst.c as u64 { ysm::emit_code(diags, types::error_code(E_Y4))?; return; }
@@ -622,17 +629,35 @@ export function write_module(module: &mir::MirModule:Read, facts: &ysm::YsmFacts
     var ctx: ysm_write_sig::SigCtx = ysm_write_sig::sigctx_new();
     var mirs: MirSections = mirsections_new();
     var layouts: layout::LayoutTable = layout::LayoutTable { items: [], states: [], field_order: 0 };
-    // 无私有陷阱边且无扩展类型/守卫时保持格式 4；有扩展形态时升到格式 6。
-    let extended: bool = ysm_write_sig::module_needs_extended(module, facts);
-    // 格式 6 也逐条保留陷阱边后缀；没有私有目标时写零。
-    let trap_edges: bool = extended || module_has_trap_edges(module);
-    build_mir(&mirs:ReadWrite, module, &layouts:ReadWrite, facts, &ctx:ReadWrite, trap_edges, extended, diags)?;
-    if diags.has_error { return failed(diags, before); }
+    let base_extended: bool = ysm_write_sig::module_needs_extended(module, facts, false);
+    var extended: bool = base_extended || ysm_write_sig::module_needs_extended(module, facts, true);
+    // 格式 6/7 逐条保留陷阱边后缀；没有私有目标时写零。
+    let private_traps: bool = module_has_trap_edges(module);
+    var trap_edges: bool = extended || private_traps;
     var statics: iface::ByteSink = iface::ByteSink { bytes: [] };
     let combined: ysm::YsmStatic[] = collect_statics(module, facts, diags)?;
     if diags.has_error { return failed(diags, before); }
-    build_statics(&combined[0..@len(combined) as u32]:Read, &ctx:ReadWrite, module, facts, &statics:ReadWrite, diags)?;
-    if diags.has_error { return failed(diags, before); }
+    var retried: bool = false;
+    while true {
+        build_mir(&mirs:ReadWrite, module, &layouts:ReadWrite, facts, &ctx:ReadWrite, trap_edges, extended, diags)?;
+        if diags.has_error { return failed(diags, before); }
+        build_statics(&combined[0..@len(combined) as u32]:Read, &ctx:ReadWrite, module, facts, &statics:ReadWrite, diags)?;
+        if diags.has_error { return failed(diags, before); }
+        // 投影的引用签名可能与原生局部不同；版本只由已编码的元组节点决定。
+        let required: bool = base_extended || ctx.wrote_tuple;
+        if required == extended { break; }
+        if retried {
+            ysm::emit_code(diags, types::error_code(E_Y4))?;
+            return failed(diags, before);
+        }
+        retried = true;
+        extended = required;
+        trap_edges = extended || private_traps;
+        ctx = ysm_write_sig::sigctx_new();
+        mirs = mirsections_new();
+        statics = iface::ByteSink { bytes: [] };
+    }
+    let tuple_sigs: bool = ctx.wrote_tuple;
     var deps: iface::ByteSink = iface::ByteSink { bytes: [] };
     build_dependencies(&deps:ReadWrite, &facts.dependencies[0..@len(facts.dependencies) as u32]:Read, diags)?;
     if diags.has_error { return failed(diags, before); }
@@ -654,9 +679,11 @@ export function write_module(module: &mir::MirModule:Read, facts: &ysm::YsmFacts
     var version: u16 = YSM_VERSION;
     if trap_edges { version = YSM_VERSION_TRAP_EDGES; }
     if extended { version = YSM_VERSION_TYPE_REFS; }
+    if tuple_sigs { version = YSM_VERSION_TUPLE; }
     ysm_write_sig::set_u16(&buf:ReadWrite, 4, version);
     var header_flags: u16 = 0;
     if extended { header_flags = 1; }
+    if tuple_sigs { header_flags = 3; }
     ysm_write_sig::set_u16(&buf:ReadWrite, H_FLAGS, header_flags);
     ysm_write_sig::set_u16(&buf:ReadWrite, H_SECTION_COUNT, YSM_SECTION_COUNT);
     ysm_write_sig::set_u16(&buf:ReadWrite, H_PROFILE, facts.target_profile);

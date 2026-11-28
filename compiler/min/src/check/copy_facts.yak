@@ -5,7 +5,10 @@ const TK_BUILTIN: u8 = 1;
 const TK_ERROR_SET: u8 = 11;
 const TK_PLAIN_UNION: u8 = 12;
 const TK_TEXT_VIEW: u8 = 14;
+const TK_TUPLE: u8 = 15;
 const TK_FALLIBLE: u8 = 9;
+const TK_NULLABLE: u8 = 10;
+const TK_DYN_ARRAY: u8 = 6;
 const TK_FIXED_ARRAY: u8 = 7;
 const TK_FN_REF: u8 = 8;
 const TK_IMPORTED: u8 = 3;
@@ -122,12 +125,12 @@ export function copy_from_tables(types: &typecheck::TypeTable:Read, fields: &typ
     let kind: u8 = entry.kind;
     let next: u32 = remaining - 1;
     if kind == TK_VOID || kind == TK_BUILTIN || kind == TK_REF || kind == TK_SLICE || kind == TK_FN_REF || kind == TK_TEXT_VIEW { return true; }
-    if kind == TK_FIXED_ARRAY { return copy_from_tables(types, fields, enums, imported_fields, imported_enums, entry.elem, order, local_ordered, facts, next); }
+    if kind == TK_FIXED_ARRAY || kind == TK_NULLABLE { return copy_from_tables(types, fields, enums, imported_fields, imported_enums, entry.elem, order, local_ordered, facts, next); }
     if kind == TK_FALLIBLE {
         return copy_from_tables(types, fields, enums, imported_fields, imported_enums, entry.success, order, local_ordered, facts, next)
             && copy_from_tables(types, fields, enums, imported_fields, imported_enums, entry.elem, order, local_ordered, facts, next);
     }
-    if kind == TK_ERROR_SET || kind == TK_PLAIN_UNION {
+    if kind == TK_ERROR_SET || kind == TK_PLAIN_UNION || kind == TK_TUPLE {
         let total: u32 = @len(types.members) as u32;
         if entry.members_start > total || entry.members_count > total - entry.members_start { return false; }
         var i: u32 = 0;
@@ -189,7 +192,97 @@ export function copy_from_tables(types: &typecheck::TypeTable:Read, fields: &typ
         }
         return count != 0;
     }
-    // 动态数组、未接通的可空与未知类型不提供 Copy 证明。
+    // 动态数组和未知类型不提供 Copy 证明。
+    return false;
+}
+
+// Copy 分支不要求克隆契约；其余分支必须能完整构造并回滚。
+export function tuple_clone_allowed(checked: &typecheck::TypeCheckResult:Read, id: u32, order: u8): bool!AllocError {
+    var cache: u8[] = [];
+    return clone_value(checked, &cache:ReadWrite, id, order, 0)?;
+}
+
+function clone_value(checked: &typecheck::TypeCheckResult:Read, cache: &u8[]:ReadWrite, id: u32, order: u8, depth: u32): bool!AllocError {
+    if id == 0 || id > @len(checked.types.entries) as u32 || depth > 16 { return false; }
+    while @len(*cache) < id as u64 { @push(*cache, 0)?; }
+    let prior: u8 = (*cache)[id - 1];
+    if prior != 0 { return prior == 1; }
+    // 先标记未证明，遇到间接容器上的递归边也不能当作已登记契约。
+    (*cache)[id - 1] = 2;
+    let allowed: bool = clone_children(checked, cache, id, order, depth + 1)?;
+    if allowed { (*cache)[id - 1] = 1; }
+    return allowed;
+}
+
+function clone_children(checked: &typecheck::TypeCheckResult:Read, cache: &u8[]:ReadWrite, id: u32, order: u8, depth: u32): bool!AllocError {
+    let entry: typecheck::TypeEntry = checked.types.entries[id - 1];
+    let kind: u8 = entry.kind;
+    if kind == TK_DYN_ARRAY || kind == TK_FIXED_ARRAY { return clone_value(checked, cache, entry.elem, order, depth)?; }
+    if kind == TK_TUPLE {
+        var i: u32 = 0;
+        while i < entry.members_count {
+            let child: u32 = typecheck::tuple_element(&checked.types:Read, id, i);
+            if !clone_value(checked, cache, child, order, depth)? { return false; }
+            i = i + 1;
+        }
+        return entry.members_count >= 2;
+    }
+    if is_copy_value_ordered(checked, id, order) { return true; }
+    if kind == TK_LOCAL {
+        var i: u32 = 0;
+        while i < @len(checked.fields.items) as u32 {
+            let field: typecheck::FieldType = checked.fields.items[i];
+            if field.def == entry.def && !clone_value(checked, cache, field.type_id, order, depth)? { return false; }
+            i = i + 1;
+        }
+        i = 0;
+        while i < @len(checked.enums.items) as u32 {
+            if checked.enums.items[i].def == entry.def {
+                var p: u32 = 0;
+                while p < @len(checked.enums.items[i].payloads) as u32 {
+                    let payload: u32 = checked.enums.items[i].payloads[p];
+                    if payload != 0 && !clone_value(checked, cache, payload, order, depth)? { return false; }
+                    p = p + 1;
+                }
+                break;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    if kind == TK_IMPORTED {
+        let key: u64 = copy_import_key(entry.dep, entry.export_id);
+        let ordered_enums: bool = (order & 1) != 0;
+        var i: u32 = 0;
+        if ordered_enums { i = copy_enum_start(&checked.imported_enums:Read, key); }
+        var count: u32 = 0;
+        while i < @len(checked.imported_enums.items) as u32 {
+            let row: typecheck::ImportedEnumVariant = checked.imported_enums.items[i];
+            let matches: bool = row.dep == entry.dep && row.export_id == entry.export_id;
+            if ordered_enums && !matches { break; }
+            if matches {
+                if !row.known || row.variant != count || (row.payload != 0 && !clone_value(checked, cache, row.payload, order, depth)?) { return false; }
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        if count != 0 { return true; }
+        let ordered_fields: bool = (order & 2) != 0;
+        i = 0;
+        if ordered_fields { i = copy_field_start(&checked.imported_fields:Read, key); }
+        while i < @len(checked.imported_fields.items) as u32 {
+            let row: typecheck::ImportedFieldType = checked.imported_fields.items[i];
+            let matches: bool = row.dep == entry.dep && row.export_id == entry.export_id;
+            if ordered_fields && !matches { break; }
+            if matches {
+                if row.field != count + 1 || !clone_value(checked, cache, row.value_type_id, order, depth)? { return false; }
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        return count != 0;
+    }
+    // 非 Copy 的可空、可错、普通联合与未登记类型没有克隆契约。
     return false;
 }
 
@@ -205,12 +298,12 @@ function copy_walk_cost(checked: &typecheck::TypeCheckResult:Read, costs: &u64[]
     costs[index] = exceeded;
     let entry: typecheck::TypeEntry = checked.types.entries[index];
     var cost: u64 = 1;
-    if entry.kind == TK_FIXED_ARRAY {
+    if entry.kind == TK_FIXED_ARRAY || entry.kind == TK_NULLABLE {
         cost = cost + copy_walk_cost(checked, costs, facts, entry.elem, limit, local_ordered, next_depth);
     } elseif entry.kind == TK_FALLIBLE {
         cost = cost + copy_walk_cost(checked, costs, facts, entry.success, limit, local_ordered, next_depth);
         if cost <= limit { cost = cost + copy_walk_cost(checked, costs, facts, entry.elem, limit, local_ordered, next_depth); }
-    } elseif entry.kind == TK_ERROR_SET || entry.kind == TK_PLAIN_UNION {
+    } elseif entry.kind == TK_ERROR_SET || entry.kind == TK_PLAIN_UNION || entry.kind == TK_TUPLE {
         var i: u32 = 0;
         while i < entry.members_count && cost <= limit {
             cost = cost + copy_walk_cost(checked, costs, facts, checked.types.members[entry.members_start + i], limit, local_ordered, next_depth);

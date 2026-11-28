@@ -1,0 +1,9 @@
+// expected_code: E5827
+// spec: spec/lang/type/tuple.md
+// 初始化新绑定也不能从局部元组中单独移出拥有型元素。
+function main(): void {
+    let local: (u8[], u8) = ([], 1u8);
+    let wrong: u8[] = local.0;
+    @drop(wrong);
+    return;
+}

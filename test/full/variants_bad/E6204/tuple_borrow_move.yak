@@ -1,0 +1,11 @@
+// expected_code: E6204
+// spec: spec/lang/type/tuple.md
+// 借入的元组视图本身不是拥有值，不能作为移动来源。
+function bad(borrowed: &(u8[], u8):ReadWrite): void {
+    @move(borrowed);
+    return;
+}
+
+function main(): void {
+    return;
+}

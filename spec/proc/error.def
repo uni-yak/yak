@@ -188,7 +188,11 @@ entry E58 code 20 ref ../lang/type/union.md:UN-4 desc "未冻结的普通联合�
 entry E58 code 21 ref ../lang/type/result.md:RE-10 desc "catch-handler-table成员不属于E的members"
 entry E58 code 22 ref ../lang/type/result.md:RE-11 desc "catch-handler-table成员重复"
 entry E58 code 23 ref ../lang/type/result.md:RE-12 desc "unwrap接收者非T!E或T?"
-reserve E58 from 24 to 99
+entry E58 code 24 ref ../lang/type/tuple.md:TP-1 desc "空元组或单元素元组"
+entry E58 code 25 ref ../lang/type/tuple.md:TP-2 desc "元组元素不是可存储的具体类型"
+entry E58 code 26 ref ../lang/type/tuple.md:TP-3 desc "元组位置下标非法或越界"
+entry E58 code 27 ref ../lang/type/tuple.md:TP-4 desc "部分移动或复制非 Copy 元组"
+reserve E58 from 28 to 99
 
 # ── E59 预留 ──
 reserve E59 from 01 to 99

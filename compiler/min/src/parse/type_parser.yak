@@ -129,7 +129,44 @@ function parse_type_atom(p: &parse_core::Parser:ReadWrite, pool: &ast::AstPool:R
     }
     if parse_core::is_op(p, 26) {
         parse_core::advance(p);
+        if parse_core::tuple_syntax(p) && parse_core::is_op(p, 27) {
+            parse_core::advance(p);
+            let span: types::Span = parse_core::span_range(p, start, p.pos);
+            parse_core::fail_span(p, span, types::error_code(5824))?;
+            return make(pool, 0, span, 0)?;
+        }
         let inner: u32 = parse_type_context(p, pool, out_payload)?;
+        if parse_core::tuple_syntax(p) && parse_core::is_op(p, 32) {
+            var elements: u32[] = [inner];
+            var trailing: bool = false;
+            while parse_core::is_op(p, 32) {
+                let comma: u32 = p.pos;
+                parse_core::advance(p);
+                if parse_core::is_op(p, 27) {
+                    if @len(elements) >= 2 { parse_core::fail(p, comma)?; }
+                    trailing = true;
+                    break;
+                }
+                @push(elements, parse_type_context(p, pool, out_payload)?)?;
+                if p.depth_exceeded || p.match_path_exceeded || p.recovery_exceeded { return 4294967295u32; }
+            }
+            parse_core::expect_op(p, 27)?;
+            let span: types::Span = parse_core::span_range(p, start, p.pos);
+            if @len(elements) < 2 {
+                parse_core::fail_span(p, span, types::error_code(5824))?;
+                return make(pool, 0, span, 0)?;
+            }
+            // 尾随逗号只在元组字面量中允许。
+            if trailing { return make(pool, 0, span, 0)?; }
+            var i: u32 = 0;
+            while i < @len(elements) as u32 {
+                position::validate_tuple_element(p, pool, elements[i])?;
+                i = i + 1u32;
+            }
+            let tuple_id: u32 = @len(pool.tuple_types) as u32;
+            @push(pool.tuple_types, ast::TupleType { elements: elements, span: span })?;
+            return make(pool, 12, span, tuple_id)?;
+        }
         parse_core::expect_op(p, 27)?;
         return inner;
     }
@@ -264,7 +301,10 @@ function parse_ref_inner(p: &parse_core::Parser:ReadWrite, pool: &ast::AstPool:R
         var params: u32[] = [];
         if !parse_core::is_op(p, 27) {
             while true {
-                @push(params, parse_ref(p, pool)?)?;
+                let param: u32 = parse_ref(p, pool)?;
+                if p.depth_exceeded || p.match_path_exceeded || p.recovery_exceeded { return 4294967295u32; }
+                position::validate_static_param(p, pool, param)?;
+                @push(params, param)?;
                 if parse_core::is_op(p, 32) {
                     parse_core::advance(p);
                     continue;

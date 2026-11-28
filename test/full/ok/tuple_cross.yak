@@ -1,0 +1,20 @@
+// expected_exit: 0
+// expected_stdout: tuple-cross
+// expected_stdout:
+// spec: spec/lang/type/tuple.md
+import tuple_left;
+import tuple_right;
+import tuple_bridge;
+foreign write(data: &[u8]): void;
+
+function main(): void {
+    let value: (u8, u64, u8) = tuple_left::padded(tuple_right::padded((1u8, 4294967296u64, 4u8)));
+    @assert(value.0 == 2u8 && value.1 == 4294967297u64 && value.2 == 5u8);
+    let holder: tuple_left::Wrapped = tuple_left::Wrapped { value: value };
+    @assert(holder.value.1 == 4294967297u64);
+    @assert(tuple_left::read(tuple_bridge::through(tuple_left::token())) == 4294967305u64);
+    let forwarded: (tuple_left::Token, u8) = tuple_bridge::origin();
+    @assert(forwarded.0.value == 4294967300u64 && forwarded.1 == 5u8);
+    write("tuple-cross\n");
+    return;
+}

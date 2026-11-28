@@ -1,0 +1,8 @@
+// expected_code: E5826
+// spec: spec/lang/type/tuple.md
+// 即使值在范围内，位置下标也必须以十进制书写。
+function main(): void {
+    let positions: (u8, u8) = (1u8, 2u8);
+    let wrong: u8 = positions.0x1;
+    return;
+}

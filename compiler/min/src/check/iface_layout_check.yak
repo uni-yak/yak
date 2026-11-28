@@ -53,6 +53,26 @@ function member_layout(sig: &resolve_refs::MemberSignature:Read, root: u32, node
         }
         if types::multiply_overflows(info.size, item.c) { info.size = 0; }
         else { info.size = info.size * item.c; }
+    } elseif item.kind == 12 {
+        // 同一签名可能有多个按值边；先完成未就绪的本地边，再推迟外部摘要。
+        var i: u32 = 0;
+        while i < item.b {
+            let child: MemberLayout = member_layout(sig, item.a + i, nodes, binding, candidates);
+            if child.dependency != 0 { return child; }
+            if child.external { info.external = true; }
+            elseif child.size == 0 || types::alignment_overflows(info.size, child.align) {
+                return MemberLayout { size: 0, align: 1, dependency: 0, external: false };
+            } else {
+                let offset: u64 = types::align_up(info.size, child.align);
+                if types::add_overflows(offset, child.size) { return MemberLayout { size: 0, align: 1, dependency: 0, external: false }; }
+                info.size = offset + child.size;
+                info.align = types::max_align(info.align, child.align);
+            }
+            i = i + 1;
+        }
+        if info.external { info.size = 0; }
+        elseif types::alignment_overflows(info.size, info.align) { info.size = 0; }
+        else { info.size = types::align_up(info.size, info.align); }
     } elseif item.kind == 6 || item.kind == 10 {
         info.align = 8;
         info.size = 8;
@@ -79,7 +99,7 @@ function dynamic_layouts(sig: &resolve_refs::MemberSignature:Read, nodes: &[Layo
     return status;
 }
 // 本地按值边始终以成员计算；独立装载只推迟实际依赖外部摘要的部分。
-export function checked_layouts(loaded: &iface::LoadedInterface:Read, exports: &[resolve_refs::IfaceExport]:Read, binding: &LayoutBinding:Read, candidates: &[iface::LoadedInterface]:Read, diags: &diag::DiagBuffer:ReadWrite): bool!AllocError {
+export function checked_layouts(loaded: &iface::LoadedInterface:Read, exports: &[resolve_refs::IfaceExport]:Read, binding: &LayoutBinding:Read, candidates: &[iface::LoadedInterface]:Read, diags: &diag::DiagBuffer:ReadWrite, tuple_seen: &bool:ReadWrite): bool!AllocError {
     if @len(loaded.summaries) == 0 { return true; }
     let sigs: &[u8]:Read = &loaded.sig_bytes[0..@len(loaded.sig_bytes)]:Read;
     let names: &[u8]:Read = &loaded.name_bytes[0..@len(loaded.name_bytes)]:Read;
@@ -147,14 +167,14 @@ export function checked_layouts(loaded: &iface::LoadedInterface:Read, exports: &
                         len = loaded.struct_fields[record].type_sig_len;
                     }
                     if len != 0 {
-                        let sig: resolve_refs::MemberSignature = resolve_refs::decode_interface_member_signature(&sigs[off..off + len]:Read, exports, names, diags, dependency_count)?;
+                        let sig: resolve_refs::MemberSignature = resolve_refs::decode_interface_member_signature_for(&sigs[off..off + len]:Read, exports, names, diags, dependency_count, loaded.tuple_sigs, tuple_seen)?;
                         if !sig.valid { return false; }
                         let field: MemberLayout = member_layout(&sig:Read, sig.root, &nodes[0..@len(nodes)]:Read, binding, candidates);
                         if field.size == 0 && !field.external {
                             if field.dependency == 0 || nodes[field.dependency - 1].state != 0 { return false; }
                             let dep: u32 = field.dependency - 1;
                             nodes[dep].state = 1;
-                            // 每个签名至多一条按值边；依赖完成后只需重访当前成员一次。
+                            // 依赖完成后重访当前成员，继续尚未解析的按值边。
                             if depth == @len(stack) as u32 { @push(stack, dep)?; }
                             else { stack[depth] = dep; }
                             depth = depth + 1;
@@ -183,7 +203,7 @@ export function checked_layouts(loaded: &iface::LoadedInterface:Read, exports: &
     i = 0;
     while i < @len(deferred) as u32 {
         let range: MemberRange = deferred[i];
-        let sig: resolve_refs::MemberSignature = resolve_refs::decode_interface_member_signature(&sigs[range.off..range.off + range.len]:Read, exports, names, diags, dependency_count)?;
+        let sig: resolve_refs::MemberSignature = resolve_refs::decode_interface_member_signature_for(&sigs[range.off..range.off + range.len]:Read, exports, names, diags, dependency_count, loaded.tuple_sigs, tuple_seen)?;
         if !sig.valid || dynamic_layouts(&sig:Read, &nodes[0..@len(nodes)]:Read, binding, candidates) != 1 { return false; }
         i = i + 1;
     }
