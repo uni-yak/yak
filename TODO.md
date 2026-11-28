@@ -12,31 +12,49 @@
 
 ⬜  大模块演进治理：T2 解除冻结 Seed 100M 步约束后，随 `yakc-full` 演进按需拆分 `compiler/min/src/emit/pe.yak`（分离纯 x86 编码原语与分支布局／ABI 帧辅助）及 `compiler/min/src/check/owner_state.yak`；若在 Seed 退役前需继续扩展 YSM 格式，优先拆离 `compiler/min/src/ysm/ysm_write.yak`（当前 C0 实测 97.0M 步）的编码段。
 
-## P6 — full 层待办（T3–T4 能力生长与底层开发支持）
+## P6 — full 完整规格与候选实现（T3–T4）
 
-#### 1. 高阶语法与类型驱动降级（T3 语法完整化）
+按 [规格矩阵](spec/index.md)、[S 规约](spec/lang/sugar.md) 及各内核主管规格排程，不按当前能运行的子集裁剪。每项注明起点：**候选**是完整源码的隔离试验，**组件**是显式前端、Seed 或单阶段探针，**未接入**是无端到端入口，**待定契约**须先补规格，**保留拒绝**不是实现许可。历史回执、组件及单目标试验不能登记为正式实现态。
 
-⬜  首批语法糖正式评审：在 [待确认快照](spec/proc/status.md) 内补齐依赖、拒绝形态与完整门禁后，再登记实现态；候选验证由 [test/full](test/full/README.md) 承担。
-⬜  `tuple`（`S-11`）：确定跨单元 TypeSig 结构身份、布局与 owning 元素移动和逆序析构后，单独进入候选评审；在此之前维持拒绝。
-⬜  两阶段降级管线与类型驱动降级：在类型检查后降级 `interface`／`impl` 静态分派与动态接口对象 `&Interface` 胖指针布局（`S-15`）、carrier 手动恢复 `.then()`／`.catch()`／`.or()`／`.unwrap()`（`S-9`）、实参前缀 `@clone`／`@copy`（`S-6`）、省略区间 `[a..]`（`S-13`）、`for` 迭代器循环（`S-16`）、无捕获匿名函数返回类型推导（`S-21`）、模板字符串插值（`S-24`），并补齐 `SU-8`。
-⬜  普通联合（`S-20`）：接入 full 入口，完成完整的 `is` 流敏感收窄、跨单元 TypeSig 成员规范序、MIR 标记检查与载荷注入、活跃载荷移动和析构。显式前端已验证单元内归一化、布局及 `UN-1`–`UN-4`。
-⬜  可空载体（`S-10`）：接入显式前端，补齐 `null`／present 注入、`??` 惰性回退、`?.` 字段与调用分派的 MIR 降级及 active payload 移动和析构。用完整源码复验 `OP-1`–`OP-4` 及载体的原生运行行为。
-⬜  泛型单态化（`S-14`）：接入声明与调用语法、泛型名义类型及接口约束事实。复用 `monomorph::instantiate_signature`，生成实例函数体与 MIR，按声明、具体 TypeSig 和目标 profile 去重并生成规范摘要，同步验收 `AW-4`／`AL-4` 泛型 `TypeSig` 规范身份、摘要生成与跨单元同实例一致性，用完整源码复验 `SU-7`。
-⬜  核心类型与运行时语义扩展：接入 `string`／`&string`（`S-12`）的 full 入口、受检 UTF-8 构造、生命周期、MIR 与 ABI；实现字节／原始／模板字面量、`f32`／`f64` 浮点算术与 ABI、用户自定义 `Drop`（含 `no_alloc` 静态校验），并随 `T?` 实现修复 seed 跨模块 `?.` 用当前模块查字段的问题。
-⬜  顶层 `let`／`var`（`S-4`）：实现绑定解析和依赖收集，接入 `desugar::plan_initializers`，由模块初始化器执行排序结果；用完整源文件核对初始化顺序和 `E3006`。
-⬜  `pkg/` 标准库建设：定稿前复核 [标准流接口](spec/lang/stdio.md) 的跨平台语义和 ABI 边界，保留最小兼容示例及其 ABI；随后推进 `pkg/buf`、`pkg/string`、`pkg/alloc`、`pkg/math`。
+顺序：边界与元组 → 类型驱动降级及文本／载体 → 泛型、分派及消费者 → 系统内核及 AOT。无依赖的切片、初始化器和词法可独立推进。每项先定义唯一语义、诊断和正反例，再接编译／扫描双入口。晋升同一待确认快照须满足 [状态规则](spec/proc/status.md) 和 [完整门禁](spec/proc/gate.md)。
 
-#### 2. 底层系统开发能力（T3 实现）
+#### 1. T3 首批与结构类型（先做）
 
-⬜  `unsafe` 与裸指针实现：按 `spec/lang/unsafe.md` 与 `spec/lang/type/ptr.md` 实现 `unsafe` 块／`unsafe function`、`ptr<T>`／`cptr<T>`、`@ptr_add`/`@ptr_sub`/`@ptr_diff`、整数↔指针显式转换、`@volatile_load`/`@volatile_store`、`@unaligned_load`/`@unaligned_store`、`@bitcast`、`@uninit_write`/`@assume_init`。
-⬜  硬件／协议级内存布局实现：按 `spec/lang/layout.md` 9.9 实现大对齐 `@align(N)`（任意 2 的幂次）、`@packed`、`@layout(c)`、无标签 `union`、位域／显式位宽及新 `layout_profile_id` 下的零大小类型（ZST）。
-⬜  内联汇编、效果扩展与双向 FFI 实现：按 `spec/lang/asm.md`、`spec/lang/effect.md` 与 `spec/lang/foreign.md` 实现 `@asm`、闭集静态效果（`no_trap`／`no_io`／外部效应契约）、开放外部 C 符号导入、`@export_c` 与回调、`@callconv(...)`、`@layout(c)` 结构体按值跨 FFI 及可变参数。
-⬜  并发与原子内存模型实现：按 `spec/lang/atomic.md` 实现 `@atomic_*` 原语、五级显式内存序、`@fence`、`@thread_local`、MIR 保留号段原子 opcode 与后端原子指令（如 x86 `lock`/`cmpxchg`/`xchg`/`mfence`/`pause`）。
-⬜  无运行时与可插拔分配器实现：解耦 `T[]` 对硬编码 `yak_rt_alloc`／`yak_rt_free` 的强绑定，提供可替换 `Allocator` 机制（Arena／Slab／Bump），实现 `freestanding` 裸机无 OS 模式、自定义 `trap` 处理器与 `@section` 链接段控制。
-⬜  底层计算与指针宽度原语实现：实现硬件位操作内建（`bswap`/`rotl`/`rotr`/`clz`/`ctz`/`popcnt`）、饱和与带进位算术、便携 SIMD 向量原语及 `usize`／`isize`。
+⬜ **P6.1 候选边界与评审**：锁定 [首批回执](test/gate/EVIDENCE.md) 的 base 字节对照、默认 min 拒绝及双目标候选入口。逐项复验 **S-1 候选** [loop](spec/lang/loop.md)（最近标签、退出清理），**S-3 候选** [闭区间](spec/lang/closed-range.md)（上端单次求值、原宽度加一及陷阱），**S-7 候选** [批量析构](spec/lang/batch-drop.md)（逆序且不预求值），**S-8 候选** [链式动作](spec/lang/chain-act.md)（接收者单次、括号与 MoveArg、drop 语句边界）；补带 owning 值的组合例。
+⬜ **P6.2 S-11 tuple，待定契约／原型不作证据**：闭合 [元组](spec/lang/type/tuple.md) 的语法区分、TP-1–4、内部实体隔离和 [TypeSig](spec/lang/symbol.md) 的递归结构身份。维度、顺序和元素类型决定相等，重复位置保留，名义元素以定义身份区分；不得以用户可见生成名、源码拼写、发现顺序或合成导出序号当身份。
+⬜ **P6.3 S-11 源码和布局**（依赖 P6.2）：候选双入口接类型、字面量含尾逗号、十进制位置读写、嵌套和单层借用；保留分组，拒绝非法维度、越界、动态索引、非法元素及命名 struct 伪装。复用声明序布局并验证 padding；有／无期望类型的推断均校验完整维度；min 保持拒绝。
+⬜ **P6.4 S-11 跨单元与 owning**（依赖 P6.2–3）：联通结构摘要及双目标传参／返回（含填充）；验证同形生产方互传、交换依赖顺序、同布局不同名义元素的拒绝和坏摘要失败关闭。验收整值移动、部分移动拒绝、退出／覆盖／显式析构逆序各一次、递归克隆资格及中途失败逆序回滚、与 S-1／3／7／8 组合。
 
-#### 3. 借用放宽、远期高阶特性与后端优化（T4 成熟化）
+#### 2. T3 分阶段降级与独立语法
 
-⬜  所有权／借用模型增强：支持字段级不相交借用，并按需评估受限生命周期或零拷贝视图返回机制。
-⬜  远期高阶特性：带捕获闭包、CTFE（`S-17`）、卫生宏（`S-18`）、`async`／`await` 状态机（`S-19`）。
-⬜  后端性能与更多目标平台：按 `spec/target/optimize.md`、`register.md`、`select.md` 实现 `Y1`／`Y2` MIR 优化遍、确定性寄存器分配与指令选择；通过升级 `layout_profile_id` 启用 niche 布局压缩；支持 ARM64／RISC-V／32 位等目标。
+⬜ **P6.5 S-6 实参前缀，未接入**：建立类型驱动降级接缝；先求值、再把 Copy／克隆临时值转为 MoveArg，clone 插入问号传播，验收实参顺序、失败清理、合成临时不入名字表和 copy 不分配；不与 S-8 混同。
+⬜ **P6.6 S-13 省略端点，未接入**：三种半开切片分别补零、长度或两者；接收者及显式端点均只求值一次。覆盖定长数组、动态数组、切片、空长度及能力；不开放省略端点的闭区间。
+⬜ **P6.7 S-4 顶层绑定，组件**：由 let／var 完整源码收集绑定依赖、接拓扑排序与模块初始化器；验证稳定次序、执行一次、跨模块先后和环 E3006／N-5 各自的边界，失败无产物。
+⬜ **P6.8 S-21 无捕获匿名函数，待定契约／未接入**：闭合块体返回推导、SU-8 诊断与捕获边界；产出不参与用户名解析的函数及静态函数引用，验证句法二义性、拒绝外围局部捕获和双目标调用；不引入捕获闭包。
+⬜ **P6.9 保留拒绝**：**S-2** if let 当前拒绝（未来仅 nullable dispatch）；**S-5** 不增加 ref，验收现有一层解引用及能力；**S-17** CTFE、**S-18** 宏、**S-19** 异步继续关闭，补无产物拒绝。若另行立项，各先补执行预算／终止性、卫生及摘要、捕获／取消与调度 ABI。S-22／23 未登记，不推造特性。
+
+#### 3. T3 文本、载体和跨单元消费者
+
+⬜ **P6.10 扩展词法，组件**：按 [词法](spec/lang/lex.md) 分别接通字节字符／字符串、原始字符串的类型及静态载荷；锁跨度、E1012–E1015、失败清空和 base 产物不变。模板扫描不代表插值可执行。
+⬜ **P6.11 S-12 string／&string，组件**：接通 [文本类型](spec/lang/type/string.md) 的 owning UTF-8 与只读视图，保持与字节数组／切片的名义区分；验证受检构造、码点边界、借用、克隆／析构、MIR 和接口／ABI。base 字符串字面量不变。
+⬜ **P6.12 S-24 模板，组件词法**（依赖 P6.10–11）：接表达式洞和类型转换；验证转义、双花括号、静态拼接、洞按序单次求值、动态分配失败与回滚。
+⬜ **P6.13 S-10 T?，组件前端**：接 [可空类型](spec/lang/type/option.md) 的编译／扫描、null／present 注入、惰性 ??、?. 字段与调用；分别验收跨模块投影、括号载体、TypeSig／ABI、活跃载荷移动／清理及 OP-1–4，不当普通联合。
+⬜ **P6.14 S-20 普通联合，组件前端**：接 [联合](spec/lang/type/union.md) 的规范成员身份、排序与 TypeSig，验收跨单元、完整流敏感 is、tag 检查／注入、活跃载荷移动与析构及 UN-1–4；.on()／.else() 保留拒绝，待独立主管规格封闭。
+⬜ **P6.15 S-9 carrier 恢复，参考／未接入**（依赖 P6.5 的降级接缝；nullable 路径依赖 P6.13）：实现内部 dispatch，而非 enum match／普通联合。验收 .then()、单／多成员 .catch()（部分覆盖保留余集）、惰性 .or()、.unwrap() 失败清理／out 回滚、活跃载荷仅借用后析构一次。base T!E 和问号不是恢复实证；Error::present 等接口语义依赖 P6.17。
+⬜ **P6.16 S-14 泛型，组件签名**：按 [泛型](spec/lang/generic.md) 接声明、推导／显式实例和名义类型，生成函数体／MIR 实例，按定义＋规范 TypeSig＋目标去重；验收 SU-7、跨单元 AW-4／AL-4 和确定性。带接口约束依赖 P6.17 的静态部分。
+⬜ **P6.17 S-15 interface／impl，待定契约／未接入**：先静态约束与直接分派，再动态 &Interface 对象布局、vtable 槽序、能力和双 ABI；未封闭布局时拒绝穿透稳定 ABI／foreign。验收跨模块分派与方法唯一性。
+⬜ **P6.18 S-16 for，待定迭代协议／未接入**：先封闭 has_next／next 签名、所有权和失败路径；验收迭代器仅求值一次、内部绑定隔离、终止、break／continue 清理及协议负例。
+⬜ **P6.19 扩展数组，未接入**：分别定义及验收 pop／insert／resize 的载体、索引、容量溢出、分配失败和 owning 回滚，不以 base 增添／移除原语冒充。
+⬜ **P6.20 标准库**：评审 [可恢复标准流](spec/lang/stdio.md) 的短读／EOF／零长／部分写、双 ABI 和旧兼容入口；推进 pkg/buf、pkg/string、pkg/alloc、pkg/math，不为普通库占 BuiltinId。
+
+#### 4. T3 系统内核与 T4 AOT
+
+⬜ **P6.21 浮点和自定义 Drop，待定契约**：f32／f64 现行文档只规定 base 拒绝；先封闭舍入、NaN／有符号零、转换、常量、布局及 Win64／SysV ABI，再生成目标代码。自定义 Drop 先封闭声明、分派、异常／部分构造回滚、逆序恰好一次和 no_alloc 静态约束，不篡改自动清理真源。
+⬜ **P6.22 指针和 unsafe，未接入**：按 [裸指针](spec/lang/type/ptr.md) 和 [安全边界](spec/lang/unsafe.md) 验收 ptr／cptr、作用域、步长／差值、宽度、显式转换、易失／非对齐、位重释、未初始化写与提交；分别验证安全区外、权限、对齐和失败路径。
+⬜ **P6.23 硬件及 C 布局，未接入**：按 [布局](spec/lang/layout.md) 9.9 分项实现大对齐、packed、C、无标签联合、位域和 ZST；niche 或布局不变量变更另登记 profile，不修改 yak64-v1。验收偏移、跨单元摘要和双 ABI。
+⬜ **P6.24 asm 与效果，未接入**：按 [汇编](spec/lang/asm.md) 和 [效果](spec/lang/effect.md) 验收操作数、clobber、控制／内存屏障及 no_alloc／no_trap／no_io 调用图和跨接口／外部效果证明；不以 base # 代替。
+⬜ **P6.25 原子与 TLS，未接入**：按 [原子](spec/lang/atomic.md) 验收类型／对齐、五档内存序、fence、线程局部、MIR 与目标指令、不可越过的优化屏障。
+⬜ **P6.26 开放 FFI，未接入**：按 [外部接口](spec/lang/foreign.md) 验收外部符号、导出、回调、调用约定、C 聚合按值与可变参数（依赖 P6.22–24）；保留 base 服务白名单。
+⬜ **P6.27 运行时解耦和低层原语，待定契约／未接入**：可插拔分配器／freestanding／可替换 trap／链接段分别定约；位、饱和、进位、SIMD、usize／isize 先登记类型与跨目标语义，再验收。
+⬜ **P6.28 借用和闭包，待定契约**：字段级不相交借用、受限视图返回、捕获闭包分别确定生命周期／capture／调用布局及清理，不用 S-5、S-21 代替。
+⬜ **P6.29 后端和目标，未接入**：先新增指令正确性及 [确定性选指](spec/target/select.md)，再 [寄存器分配](spec/target/register.md) 的清理边活跃、调用保存与溢出槽，最后 [优化](spec/target/optimize.md) 的 Y0／Y1／Y2 固定顺序与逐遍验证；同输入字节复现、清理／陷阱／out 跨级差分。ARM64、RISC-V、32 位等先登记 target／ABI／layout。
