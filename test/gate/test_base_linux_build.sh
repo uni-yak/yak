@@ -121,6 +121,7 @@ record build-imports-elf -- timeout -k 5s 300s "${entry[@]}" compiler/min/src/im
     "${imports_roots[@]}" --target linux-x64 "${pair[@]}" --out-dir "$work/selfhost-out" --audit-dir "$work/selfhost-audit"
 record imports-elf-format -- python -X utf8 -B tools/elf_headers.py executable -- "$work/selfhost-out/imports.elf"
 record imports-elf-symbols -- python -X utf8 -B tools/symgen/lex_tables.py --check-artifact "$work/selfhost-out/imports.elf"
+record imports-elf-stream -- timeout -k 5s 60s python -X utf8 -B test/gate/stream-check.py "$work/selfhost-out/imports.elf"
 [[ -f $work/selfhost-audit/imports.elf/.yak-audit ]] || fail '自举扫描器 ELF 审计标记缺失'
 absent compiler/min/tmp/build && absent compiler/min/tmp/lock.dir || fail '成功后保留了临时目录或锁'
 

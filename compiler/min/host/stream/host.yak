@@ -11,9 +11,21 @@ function invalid_request(): void {
     return;
 }
 
+// 正数短读继续填充，只有未读满时遇到 EOF 才拒绝。
+function read_exact(bytes: &[u8]:ReadWrite): void {
+    let size: u64 = @len(bytes);
+    var pos: u64 = 0;
+    while pos < size {
+        let got: u32 = read(&bytes[pos..size]:ReadWrite);
+        if got == 0 { invalid_request(); return; }
+        pos = pos + (got as u64);
+    }
+    return;
+}
+
 function read_u32(): u32 {
     var b: [u8; 4] = [0u8, 0u8, 0u8, 0u8];
-    if read(&b[0..4]:ReadWrite) != 4 { invalid_request(); }
+    read_exact(&b[0..4]:ReadWrite);
     return (b[0u64] as u32) | ((b[1u64] as u32) << 8) | ((b[2u64] as u32) << 16) | ((b[3u64] as u32) << 24);
 }
 
@@ -24,7 +36,7 @@ function read_frame(size: u32): u8[]!AllocError {
         @push(bytes, 0u8)?;
         i = i + 1;
     }
-    if size != 0 && read(&bytes[0..size]:ReadWrite) != size { invalid_request(); }
+    read_exact(&bytes[0..size]:ReadWrite);
     return bytes;
 }
 

@@ -1890,6 +1890,13 @@ Win64 重定位夹具以真实 PE 中的 VA、RVA 与独立保留的语义加数
     - `yak-windows-x64.zip`：`c39345b4a2c3374f6f4027fe35bedc8bf417e805b6f59a5dda7ec0baad3c23c5`（`main.exe` `5b5aef00716910c7dd2ffc5af14e79cb0b32eae20333779b6272ec60ac0861c3`、`imports.exe` `4e76a933d8f4ac4b8ad035faa28e409eca0691635df564185389f91e247baf16`、`yak_lsp.exe` `5a7963596a8e9ccd8ac60e22753bec9b3bdf8ddedf01da191ab169abb27febbe`）
     - `build-manifest.json`：`3e35d4457d9217f668c3854347b9677abda72946eb926704e74716c0488c0316`
 
+### YKH1 原生宿主短读定向复验（2026-11-30）
+
+- 源树基于 `91c2d39d248a9c2648bdf6056364dd4e816e66e4`，含未提交修改。[流宿主](../../compiler/min/host/stream/host.yak)只在未读满时续读，帧格式、输入顺序和截断的退出码 2 不变。[Linux 构建门禁](test_base_linux_build.sh)在真实扫描器通过 ELF 格式和符号检查后调用[流回归](stream-check.py)。
+- WSL x86-64（GCC 13.3.0、GNU as/ld 2.42、Python 3.12.3）执行 `bash tmp/state-stream-verify.sh probe` 和 `bash tmp/state-stream-verify.sh scanner`，均退出 0。回显探针与真实扫描器各自只替换宿主对象做对照：旧版 4/6（仅完整的分段头、分段正文被误拒绝），修复版 6/6；真正截断仍为退出 2，扫描器空正文仍报 E1018、退出 1。真实扫描器 SHA-256 为 `eee73e355989be797311f52687231d24c8c320f58fdcd4daace428e6bbdfa760`，符号检查退出 0。使用独立检出的 `test/gate/stream-check.py` 对该 ELF 复跑仍为 6/6；原始 `.cmd/.log/.rc` 在本地 `tmp/state-stream-after/state_stream_probe/receipts/`。
+- Win64 MSYS2 UCRT64 以 `out/state-enum-min/main.exe` 构建回显探针，执行 `python -X utf8 -B tmp/state-stream-win.py tmp/state-stream-win-echo/state_stream_probe/state_stream_probe.exe`，5/5、退出 0：二进制回显、空帧、错误名称、截断长度及截断正文。PE SHA-256 为 `ab7ad67d9faa4d87407e159ae1df0c60d3d593a69bb90d4dc82c6ceb56f6ab89`。[原有往返夹具](test_c0_stream_host.sh)在同一 Win64 编译器／运行时上用新旧宿主均退出 2，请求和响应分别逐字节相同；未将该夹具记为通过。
+- WSL 的 GCC 低于正式 ELF 工具版本下限；以上是定向原生复验，不替代完整固定点或可信双平台 CI 归档。
+
 ## 归档模板
 
 提交或在评审中粘贴证据时，用下列字段，缺项即视为证据不完整：
